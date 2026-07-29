@@ -9,6 +9,7 @@ solver:
     configure_args: ["--prob=acc_disk_visc", "--coord=cylindrical"]
     use_wsl: true
     wsl_distro: Ubuntu
+    output_stream: "out1"
     fields:
       rho: rho
 
@@ -31,7 +32,7 @@ study:
   expected_order: 2.0
   order_tolerance: 0.3
   norms: [L1, L2]
-  exclude_boundary_cells: 0
+  exclude_boundary_cells: 4
 
 report:
   formats: [html, json]

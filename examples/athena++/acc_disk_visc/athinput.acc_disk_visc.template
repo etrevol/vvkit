@@ -12,6 +12,18 @@ variable   = prim        # variables to be output
 dt         = 0.00101227  # time increment between outputs
 dcycle     = -1          # cycle increment between outputs (-1 = unused)
 
+<output2>
+file_type  = tab         # output format
+variable   = uov         # variables to be output
+dt         = 0.00101227  # time increment between outputs
+dcycle     = -1          # cycle increment between outputs (-1 = unused)
+
+<output3>
+file_type  = hst         # output format
+dt         = 0.00101227  # time increment between outputs
+dcycle     = -1          # cycle increment between outputs (-1 = unused)
+data_format = %24.16e    # output format specifier
+
 <time>
 cfl_number = 0.4         # Courant, Friedrichs & Lewy number
 nlim       = -1          # cycle limit (-1 = unlimited)
