@@ -1,0 +1,72 @@
+version: 1
+name: athena_acc_disk_visc_mms
+
+solver:
+  type: athena++
+  template: athinput.mms.template
+  plugin_args:
+    athena_source: "/home/etrevol/athena-collab"
+    configure_args: ["--prob=acc_disk_visc_mms", "--coord=cylindrical", "--eos=isothermal"]
+    use_wsl: true
+    wsl_distro: Ubuntu
+    output_stream: "out1"
+  output:
+    file_type: tab
+    fields:
+      rho: rho
+      vel1: vel1
+      vel2: vel2
+  reader:
+    type: csv
+    coords:
+      x: x1v
+    fields:
+      rho: rho
+      vel1: vel1
+      vel2: vel2
+
+mms:
+  operator:
+    rho: "Derivative(rho(x, t), t) + (1/x)*Derivative(x*mom1(x, t), x)"
+    mom2: "Derivative(mom2(x, t), t) - (1/x**2)*Derivative(rho(x, t) * nu0 * x**3 * Derivative(mom2(x, t)/(x * rho(x, t)), x), x)"
+    mom1: "Derivative(mom1(x, t), t) + Derivative(press(x, t), x) - mom2(x, t)**2/(x * rho(x, t))"
+    mom3: "Derivative(mom3(x, t), t)"
+    press: "Derivative(press(x, t), t)"
+  solution:
+    rho: "1.0 + 0.1*sin(x-t)"
+    mom2: "sin(x-t) + 2.0"
+    mom1: "0.0"
+    mom3: "0.0"
+    press: "1.0 + 0.1*sin(x-t)"
+    vel1: "0.0"
+    vel2: "(sin(x-t) + 2.0)/(1.0 + 0.1*sin(x-t))"
+  symbols:
+    nu0: 0.016666666666666666
+  domain:
+    x: [1.0, 7.28318530718]
+    t: [0.0, 0.1]
+
+study:
+  type: spatial
+  user_params:
+    tlim: 0.1
+    out_dt: 0.1
+    nx2: 1
+    alpha: 0.016666666666666666
+    nu_iso: 0.016666666666666666
+    T_0: 2.3
+    mu: 2.3
+  coordinate_system: cylindrical
+  refinement:
+    parameter: nx1
+    values: [128, 256, 512]
+  reference: cell_average
+  quadrature_order: 5
+  expected_order: 2.0
+  order_tolerance: 0.3
+  norms: [L1, L2]
+  exclude_boundary_cells: 4
+
+report:
+  formats: [html, json]
+  output_dir: reports/
