@@ -132,7 +132,7 @@ report:
             else:
                 build_cmd = ["bash", "-c", full_cmd]
                 
-            res = subprocess.run(build_cmd, check=False, capture_output=True, text=True)
+            res = subprocess.run(build_cmd, check=False, capture_output=True, text=True, encoding='utf-8', errors='replace')
             if res.returncode != 0:
                 print(res.stderr)
                 raise RuntimeError(f"Failed to compile Athena++.\n{res.stderr}")

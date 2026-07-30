@@ -26,7 +26,7 @@ study:
   coordinate_system: cylindrical
   refinement:
     parameter: nx1
-    values: [88, 176, 352]
+    values: [88, 132, 176, 264, 352, 440, 528]
   reference: cell_average
   quadrature_order: 5
   expected_order: 2.0

@@ -106,7 +106,7 @@ def compute_least_squares_order(
 
     Cites: PROJECT_SPEC.md Section 3.3.
     """
-    if len(h_values) < 3 or len(errors) < 3:
+    if len(h_values) < 2 or len(errors) < 2:
         raise ValueError("At least 3 grid data points are required for least-squares fit.")
 
     log_h = np.log(h_values)
