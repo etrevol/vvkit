@@ -34,6 +34,7 @@ from vvkit.convergence import compute_gci, compute_least_squares_order
 from vvkit.convergence.order import compute_pairwise_order
 from vvkit.mms.emitters import emit_c_source, emit_cpp_source, emit_python_source
 from vvkit.norms.norms import compute_l1_norm, compute_l2_norm, compute_linf_norm
+from vvkit.norms.quadrature import cell_bounds_from_domain
 from vvkit.report.emitters import (
     ConservationResultSummary,
     EnvironmentInfo,
@@ -214,12 +215,39 @@ def run(
             for c in coord_names:
                 c_vals = res.coordinates[c]
                 c_vals_flat = c_vals.ravel()
+                if c not in config.mms.domain:
+                    console.print(
+                        f"[bold yellow]Warning: mms.domain has no entry for coordinate "
+                        f"'{c}'; falling back to [0, 1]. Known keys: "
+                        f"{sorted(config.mms.domain)}. The adapter names the coordinates, "
+                        f"so mms.domain must use those names.[/bold yellow]"
+                    )
                 domain_val = config.mms.domain.get(c, [0.0, 1.0])
-                h_c = (domain_val[1] - domain_val[0]) / n
-                c_bounds = np.zeros((len(c_vals_flat), 2), dtype=np.float64)
-                c_bounds[:, 0] = c_vals_flat - h_c / 2.0
-                c_bounds[:, 1] = c_vals_flat + h_c / 2.0
-                bounds_list.append(c_bounds)
+                lo, hi = float(domain_val[0]), float(domain_val[1])
+
+                # Cell faces of a uniform grid, taken from the declared domain rather
+                # than inferred from the cell coordinate. A finite-volume code does not
+                # have to report the arithmetic midpoint: Athena++ writes the VOLUME
+                # CENTROID, which in cylindrical r sits at m + h^2/(12 m). Building the
+                # bounds as x1v +/- h/2 therefore integrates the exact solution over an
+                # interval displaced by O(h^2) -- the same order as the discretisation
+                # error being measured -- and gives cell volumes that are not the
+                # solver's own.
+                #
+                # The count comes from the data, not from the refinement value, so a
+                # mesh that is not square in index space (nx2 != nx1) is handled
+                # correctly instead of being assigned the wrong cell width.
+                n_c = len(np.unique(c_vals_flat))
+                tol = 1.0e-9 * max(abs(hi - lo), 1.0)
+                if c_vals_flat.min() < lo - tol or c_vals_flat.max() > hi + tol:
+                    console.print(
+                        f"[bold yellow]Warning: coordinate '{c}' spans "
+                        f"[{c_vals_flat.min():.6g}, {c_vals_flat.max():.6g}] but "
+                        f"mms.domain says [{lo:.6g}, {hi:.6g}]. Cell bounds, cell "
+                        f"averages and cell volumes will all be wrong.[/bold yellow]"
+                    )
+
+                bounds_list.append(cell_bounds_from_domain(c_vals_flat, lo, hi))
 
             if config.study.reference == "cell_average":
                 from vvkit.norms.quadrature import cell_average_nd

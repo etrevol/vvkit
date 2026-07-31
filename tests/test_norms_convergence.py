@@ -187,3 +187,54 @@ def test_gci_computation_hand_calculated() -> None:
     assert res.convergence_state == ConvergenceState.MONOTONIC
     assert res.is_asymptotic is True
     assert abs(res.gci_fine - (1.25 * 0.2 / 3.0)) < 1e-10
+
+
+def test_cell_bounds_from_volume_centroid() -> None:
+    """Bounds must come from the domain, not from the reported coordinate +/- h/2.
+
+    Athena++ reports the VOLUME CENTROID of a cylindrical cell, which sits at
+    m + h^2/(12 m), not at the arithmetic midpoint m. Treating it as a midpoint
+    displaces every cell by O(h^2) -- the same order as the error being measured.
+    """
+    from vvkit.norms.quadrature import cell_bounds_from_domain, compute_cell_volumes
+
+    lo, hi, n = 0.35, 5.55, 64
+    faces = np.linspace(lo, hi, n + 1)
+    r_m, r_p = faces[:-1], faces[1:]
+    h = (hi - lo) / n
+
+    # Athena++'s cylindrical x1v: (2/3)(r_p^3 - r_m^3)/(r_p^2 - r_m^2).
+    centroids = (2.0 / 3.0) * (r_p**3 - r_m**3) / (r_p**2 - r_m**2)
+    midpoints = 0.5 * (r_m + r_p)
+    # The offset is real but small, so a wrong reading is easy to miss.
+    assert np.all(centroids > midpoints)
+    assert np.allclose(centroids - midpoints, h**2 / (12.0 * midpoints), rtol=1e-6)
+
+    bounds = cell_bounds_from_domain(centroids, lo, hi)
+    assert np.allclose(bounds[:, 0], r_m, rtol=0, atol=1e-14)
+    assert np.allclose(bounds[:, 1], r_p, rtol=0, atol=1e-14)
+
+    # Recovered exactly, the cell volumes are the solver's own: (r_p^2 - r_m^2)/2.
+    vols = compute_cell_volumes([bounds], order=5, coordinate_system="cylindrical")
+    assert np.allclose(vols, 0.5 * (r_p**2 - r_m**2), rtol=1e-14)
+
+    # Reading the centroid as a midpoint gets the volumes wrong at O(h^2).
+    naive = np.column_stack((centroids - h / 2.0, centroids + h / 2.0))
+    naive_vols = compute_cell_volumes([naive], order=5, coordinate_system="cylindrical")
+    assert not np.allclose(naive_vols, vols, rtol=1e-12)
+
+
+def test_cell_bounds_on_a_non_square_mesh() -> None:
+    """Each coordinate's cell count comes from the data, so nx2 != nx1 is handled."""
+    from vvkit.norms.quadrature import cell_bounds_from_domain
+
+    nx1, nx2 = 4, 8
+    x = np.linspace(0.5, 2.5, nx1 + 1)[:-1] + (2.0 / nx1) / 2.0
+    y = np.linspace(0.0, 1.0, nx2 + 1)[:-1] + (1.0 / nx2) / 2.0
+    xf = np.repeat(x, nx2)
+    yf = np.tile(y, nx1)
+
+    bx = cell_bounds_from_domain(xf, 0.5, 2.5)
+    by = cell_bounds_from_domain(yf, 0.0, 1.0)
+    assert np.allclose(bx[:, 1] - bx[:, 0], 2.0 / nx1)
+    assert np.allclose(by[:, 1] - by[:, 0], 1.0 / nx2)

@@ -108,6 +108,36 @@ def cell_average_nd(
     return averages
 
 
+def cell_bounds_from_domain(
+    coord_values: npt.NDArray[np.float64],
+    lo: float,
+    hi: float,
+) -> npt.NDArray[np.float64]:
+    """Cell faces of a uniform grid along one coordinate, as an (N, 2) array.
+
+    The faces are reconstructed from the declared domain and the number of distinct
+    coordinate values, NOT from the reported cell coordinate plus or minus half a width.
+    A finite-volume code is not obliged to report the arithmetic midpoint: Athena++
+    reports the volume centroid, which in cylindrical r lies at m + h^2/(12 m). Taking
+    that as a midpoint displaces every cell by O(h^2), which is the same order as the
+    discretisation error a convergence study is trying to measure.
+
+    Taking the count from the data also means a mesh that is not square in index space
+    gets the right cell width along each coordinate.
+
+    Args:
+        coord_values: Cell coordinates along one axis; may repeat, and may be flattened
+            from a multi-dimensional grid.
+        lo: Lower bound of the domain along this coordinate.
+        hi: Upper bound of the domain along this coordinate.
+    """
+    vals = np.asarray(coord_values, dtype=np.float64).ravel()
+    n_c = len(np.unique(vals))
+    faces = np.linspace(lo, hi, n_c + 1)
+    idx = np.clip(np.searchsorted(faces, vals, side="right") - 1, 0, n_c - 1)
+    return np.column_stack((faces[idx], faces[idx + 1]))
+
+
 def compute_cell_volumes(
     bounds_list: list[npt.NDArray[np.float64]],
     order: int = 5,
