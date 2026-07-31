@@ -106,8 +106,19 @@ def compute_least_squares_order(
 
     Cites: PROJECT_SPEC.md Section 3.3.
     """
-    if len(h_values) < 2 or len(errors) < 2:
-        raise ValueError("At least 3 grid data points are required for least-squares fit.")
+    if len(h_values) != len(errors):
+        raise ValueError(
+            f"h_values and errors must have the same length, got "
+            f"{len(h_values)} and {len(errors)}."
+        )
+    if len(h_values) < 3:
+        # Two points determine a line exactly, so linregress would return r_squared = 1.0
+        # and std_err = 0.0 by construction -- a perfect fit carrying no evidence. Refuse
+        # rather than report a confidence the data does not support.
+        raise ValueError(
+            f"At least 3 grid data points are required for least-squares fit, got "
+            f"{len(h_values)}."
+        )
 
     log_h = np.log(h_values)
     log_e = np.log(errors)

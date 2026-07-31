@@ -74,6 +74,9 @@ def test_synthetic_order_recovery() -> None:
     with pytest.raises(ValueError, match="At least 3 grid data points"):
         compute_least_squares_order(np.array([0.1, 0.05]), np.array([0.1, 0.05]))
 
+    with pytest.raises(ValueError, match="same length"):
+        compute_least_squares_order(np.array([0.1, 0.05, 0.025]), np.array([0.1, 0.05]))
+
 
 def test_roache_order() -> None:
     p_exact = 2.0
