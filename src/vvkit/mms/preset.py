@@ -78,7 +78,9 @@ def check_domain_positivity(
     if not valid_syms:
         return True
         
-    func = sp.lambdify(valid_syms, expr, modules="numpy")
+    # scipy first, so a manufactured solution built on a special function can be
+    # sampled here instead of raising NameError.
+    func = sp.lambdify(valid_syms, expr, modules=["scipy", "numpy"])
     
     grids_1d = []
     for s in valid_syms:

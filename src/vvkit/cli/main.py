@@ -303,7 +303,15 @@ def run(
                     fs_name = str(fs)
                     if fs_name not in coord_names and fs_name in config.mms.domain:
                         u_sym_eval = u_sym_eval.subs(fs, config.mms.domain[fs_name][1])
-                u_exact_func = sp.lambdify(eval_symbols, u_sym_eval, modules="numpy")
+                # scipy before numpy: numpy alone cannot evaluate the special functions
+                # that closed-form solutions in this field are built from. The
+                # Lynden-Bell & Pringle spreading ring -- the standard exact test for a
+                # viscous accretion disc -- is a modified Bessel I_{1/4}, and a
+                # numpy-only lambdify raises NameError on it. scipy is already a
+                # dependency.
+                u_exact_func = sp.lambdify(
+                    eval_symbols, u_sym_eval, modules=["scipy", "numpy"]
+                )
 
                 if config.study.reference == "cell_average":
                     from vvkit.norms.quadrature import cell_average_nd

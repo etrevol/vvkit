@@ -143,3 +143,24 @@ def test_emitted_c_compiles_when_a_compiler_is_available() -> None:
             capture_output=True, text=True, check=False,
         )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_special_functions_are_evaluable() -> None:
+    """An exact solution built on a special function must be evaluable.
+
+    lambdify was called with modules="numpy" only, which has no besseli, so any closed
+    form containing one raised NameError. That rules out the Lynden-Bell & Pringle
+    spreading ring -- the standard exact test for a viscous accretion disc, whose
+    solution is a modified Bessel I_{1/4} -- along with erf, gamma and the rest. scipy
+    was already a dependency.
+    """
+    x = sp.Symbol("x", positive=True)
+    sigma = sp.besseli(sp.Rational(1, 4), 2 * x / sp.Float(0.1)) * sp.exp(-x**2 / sp.Float(0.1))
+
+    # The positivity sampler goes through the same lambdify path.
+    assert check_domain_positivity(sigma, symbols=[x], domain={"x": (0.2, 2.0)}) is True
+
+    f = sp.lambdify([x], sigma, modules=["scipy", "numpy"])
+    vals = f(np.array([0.5, 1.0, 1.5]))
+    assert np.all(np.isfinite(vals))
+    assert np.all(vals > 0.0)
