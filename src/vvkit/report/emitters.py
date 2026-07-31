@@ -80,6 +80,9 @@ class NormResultSummary:
     convergence_state: str
     pairwise_orders: list[float] = field(default_factory=list)
     errors_per_grid: list[float] = field(default_factory=list)
+    #: Why this norm could not be analysed, if it could not be. A norm that fails
+    #: diagnostics is reported as failed, never silently omitted from the study.
+    analysis_error: str | None = None
 
 
 @dataclass
