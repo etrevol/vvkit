@@ -143,6 +143,7 @@ def run(
     h_vals = []
     errors_by_norm = {n: [] for n in config.study.norms}
     solutions = []
+    q_scales: list[float] = []
 
     console.print(f"[cyan]Executing {len(grids)} cases...[/cyan]")
 
@@ -292,7 +293,17 @@ def run(
                             console.print(f"[bold yellow]Conservation check failed for {cons_cfg.quantity} on {case.case_id} (imbalance: {cons_res.final_imbalance:.2e})[/]")
 
             h_vals.append(h_val)
-            solutions.append(u_num.flatten()[len(u_num.flatten())//2]) # Sample center point for GCI
+            # System response quantity for the GCI. A single sampled cell is not one:
+            # its value is whatever happens to sit at the array midpoint, it moves to a
+            # different physical location on every grid, and on a field that changes sign
+            # it produces a meaningless e21. The volume-weighted mean of the field is a
+            # genuine integral functional of the solution and converges with it.
+            total_measure = float(np.sum(measures))
+            solutions.append(float(np.sum(u_num * measures) / total_measure))
+            # Q_scale for normalising e21, per PROJECT_SPEC.md Section 3.4: the dynamic
+            # range of the field, so the relative error is measured against a scale the
+            # problem actually has rather than against max(|f1|, 1.0).
+            q_scales.append(float(np.max(u_num) - np.min(u_num)))
 
 
         except Exception as e:
@@ -322,12 +333,14 @@ def run(
                 h_vals_fit = h_vals[:min_idx + 1]
                 errors_fit = errors_by_norm[norm_name][:min_idx + 1]
                 sols_fit = solutions[:min_idx + 1]
+                q_scales_fit = q_scales[:min_idx + 1]
                 grids_fit = grids[:min_idx + 1]
                 excluded_idxs[norm_name] = min_idx
             else:
                 h_vals_fit = h_vals
                 errors_fit = errors_by_norm[norm_name]
                 sols_fit = solutions
+                q_scales_fit = q_scales
                 grids_fit = grids
                 excluded_idxs[norm_name] = None
 
@@ -348,6 +361,7 @@ def run(
                     r21=grids_fit[-1]/grids_fit[-2],
                     r32=grids_fit[-2]/grids_fit[-3],
                     p=fit.order,
+                    q_scale=q_scales_fit[-1],
                 )
             elif len(sols_fit) == 2:
                 gci = compute_gci(
@@ -356,6 +370,7 @@ def run(
                     f3=None,
                     r21=grids_fit[-1]/grids_fit[-2],
                     p=fit.order,
+                    q_scale=q_scales_fit[-1],
                 )
             else:
                 raise ValueError(
@@ -368,7 +383,8 @@ def run(
                     f1_k, f2_k, f3_k = sols_fit[k + 2], sols_fit[k + 1], sols_fit[k]
                     r21_k = grids_fit[k + 2] / grids_fit[k + 1]
                     r32_k = grids_fit[k + 1] / grids_fit[k]
-                    gci_k = compute_gci(f1=f1_k, f2=f2_k, f3=f3_k, r21=r21_k, r32=r32_k, p=fit.order)
+                    gci_k = compute_gci(f1=f1_k, f2=f2_k, f3=f3_k, r21=r21_k, r32=r32_k,
+                                        p=fit.order, q_scale=q_scales_fit[k + 2])
                     e21 = f2_k - f1_k
                     e32 = f3_k - f2_k
                     rc_val = float(e21 / e32) if e32 != 0.0 else 0.0

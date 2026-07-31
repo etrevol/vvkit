@@ -122,6 +122,32 @@ def test_gci_diagnostics() -> None:
     assert res_2g.asymptotic_ratio is None
 
 
+def test_gci_q_scale_normalisation() -> None:
+    """e21 must be normalised by the field's own scale, not by max(|f1|, 1.0).
+
+    A quantity whose values are all small makes the default fall back to 1.0, which
+    silently reports the ABSOLUTE error as if it were relative. Two studies identical up
+    to a unit change must produce the same GCI.
+    """
+    f1, f2, f3 = 1.0e-6, 1.05e-6, 1.20e-6
+    span = 2.0e-6
+
+    res = compute_gci(f1, f2, f3, r21=2.0, r32=2.0, p=2.0, q_scale=span)
+    assert res.q_scale == span
+
+    # Rescaling the quantity and its scale together leaves the GCI invariant.
+    k = 1.0e9
+    res_scaled = compute_gci(k * f1, k * f2, k * f3, r21=2.0, r32=2.0, p=2.0,
+                             q_scale=k * span)
+    assert res_scaled.gci_fine == pytest.approx(res.gci_fine, rel=1e-12)
+
+    # Without q_scale the fallback is max(|f1|, 1.0) = 1.0 here, so the same physical
+    # study reports a GCI smaller by exactly the ratio of the two normalisations.
+    res_default = compute_gci(f1, f2, f3, r21=2.0, r32=2.0, p=2.0)
+    assert res_default.q_scale == 1.0
+    assert res_default.gci_fine == pytest.approx(res.gci_fine * span, rel=1e-12)
+
+
 @pytest.mark.parametrize("expected_p", [1.0, 1.5, 3.0, 4.0])
 def test_order_recovery_multiple_orders(expected_p: float) -> None:
     """Verify order recovery for various p values (spec §M1 acceptance)."""
