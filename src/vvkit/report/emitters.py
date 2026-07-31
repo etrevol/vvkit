@@ -80,6 +80,9 @@ class NormResultSummary:
     convergence_state: str
     pairwise_orders: list[float] = field(default_factory=list)
     errors_per_grid: list[float] = field(default_factory=list)
+    #: Which measured field this norm belongs to. A system of equations produces one
+    #: entry per (field, norm) instead of collapsing to whichever variable came first.
+    field_name: str = ""
     #: Why this norm could not be analysed, if it could not be. A norm that fails
     #: diagnostics is reported as failed, never silently omitted from the study.
     analysis_error: str | None = None

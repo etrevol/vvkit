@@ -109,3 +109,37 @@ def test_cli_module_binds_json() -> None:
     import vvkit.cli.main as cli_main
 
     assert hasattr(cli_main, "json"), "cli.main must bind json for the drift report"
+
+
+def test_report_carries_one_entry_per_field_and_norm(tmp_path) -> None:
+    """A system of equations must be reported variable by variable.
+
+    The error was previously computed for field_names[0] only, and mms.solution being a
+    dict meant "use whichever entry YAML listed first". A four-equation MMS therefore
+    reported the convergence of one variable and said nothing about the other three.
+    """
+    import json as _json
+
+    from vvkit.report.emitters import (
+        NormResultSummary,
+        StudyResultSummary,
+        emit_json_report,
+    )
+
+    norms = [
+        NormResultSummary(
+            norm_name=n, field_name=f, observed_order=2.0, expected_order=2.0,
+            std_err=0.01, r_squared=0.999, order_passed=True, gci_fine=1e-3,
+            asymptotic_ratio=1.0, is_asymptotic=True, convergence_state="monotonic",
+        )
+        for f in ("rho", "press")
+        for n in ("L1", "L2")
+    ]
+    summary = StudyResultSummary(name="system", norms=norms)
+
+    out = tmp_path / "system.json"
+    emit_json_report(summary, out)
+    data = _json.loads(out.read_text(encoding="utf-8"))
+
+    pairs = {(n["field_name"], n["norm_name"]) for n in data["summary"]["norms"]}
+    assert pairs == {("rho", "L1"), ("rho", "L2"), ("press", "L1"), ("press", "L2")}

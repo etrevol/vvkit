@@ -20,12 +20,13 @@ import platform
 import sys
 import shutil
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import sympy as sp
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.traceback import Traceback
 
 import vvkit
@@ -144,21 +145,41 @@ def run(
     console.print(f"[cyan]Loading configuration from {config_path}...[/cyan]")
     config = load_config(config_path)
 
-    # 1. Parse MMS exact solution for error computation
-    sol_str = config.mms.solution
-    if isinstance(sol_str, dict):
-        sol_str = list(sol_str.values())[0]  # Use the first variable for error computation by default
-    u_sym = sp.sympify(sol_str)
-    u_sym = u_sym.subs(config.mms.symbols)
+    # 1. Exact solution(s). A dict is keyed by variable name, so a system of equations
+    #    is measured variable by variable rather than collapsed to whichever entry the
+    #    YAML happened to list first.
+    _solutions_by_name: dict[str, Any] = {}
+    _single_solution = None
+    if isinstance(config.mms.solution, dict):
+        _solutions_by_name = {
+            k: sp.sympify(v).subs(config.mms.symbols)
+            for k, v in config.mms.solution.items()
+        }
+    else:
+        _single_solution = sp.sympify(config.mms.solution).subs(config.mms.symbols)
+
+    def exact_solution_for(field: str):
+        """The manufactured solution this field is measured against."""
+        if _single_solution is not None:
+            return _single_solution
+        if field in _solutions_by_name:
+            return _solutions_by_name[field]
+        raise KeyError(
+            f"mms.solution has no entry for field '{field}'. It defines "
+            f"{sorted(_solutions_by_name)}; the measured fields are named by the "
+            f"solver adapter (or by solver.reader.fields)."
+        )
 
     # 2. Setup adapter
     adapter = create_adapter(config.solver)
 
     grids = config.study.refinement.values
     h_vals = []
-    errors_by_norm = {n: [] for n in config.study.norms}
-    solutions = []
-    q_scales: list[float] = []
+    # Every measured field gets its own error series, GCI functional and Q_scale.
+    errors_by_series: dict[tuple[str, str], list[float]] = {}
+    solutions_by_field: dict[str, list[float]] = {}
+    q_scales_by_field: dict[str, list[float]] = {}
+    field_names: list[str] = []
 
     console.print(f"[cyan]Executing {len(grids)} cases...[/cyan]")
 
@@ -199,153 +220,157 @@ def run(
                 domain_val = config.mms.domain.get(coord_names[0], [0.0, 1.0])
             h_val = (domain_val[1] - domain_val[0]) / n
 
-            u_num = res.solution_fields[field_names[0]]
-            
-            # Evaluate exact solution
-            u_sym_eval = u_sym
-            for fs in u_sym.free_symbols:
-                fs_name = str(fs)
-                if fs_name not in coord_names and fs_name in config.mms.domain:
-                    u_sym_eval = u_sym_eval.subs(fs, config.mms.domain[fs_name][1])
-            
-            eval_symbols = [sp.Symbol(c) for c in coord_names]
-            u_exact_func = sp.lambdify(eval_symbols, u_sym_eval, modules="numpy")
-
-            bounds_list = []
-            for c in coord_names:
-                c_vals = res.coordinates[c]
-                c_vals_flat = c_vals.ravel()
-                if c not in config.mms.domain:
-                    console.print(
-                        f"[bold yellow]Warning: mms.domain has no entry for coordinate "
-                        f"'{c}'; falling back to [0, 1]. Known keys: "
-                        f"{sorted(config.mms.domain)}. The adapter names the coordinates, "
-                        f"so mms.domain must use those names.[/bold yellow]"
-                    )
-                domain_val = config.mms.domain.get(c, [0.0, 1.0])
-                lo, hi = float(domain_val[0]), float(domain_val[1])
-
-                # Cell faces of a uniform grid, taken from the declared domain rather
-                # than inferred from the cell coordinate. A finite-volume code does not
-                # have to report the arithmetic midpoint: Athena++ writes the VOLUME
-                # CENTROID, which in cylindrical r sits at m + h^2/(12 m). Building the
-                # bounds as x1v +/- h/2 therefore integrates the exact solution over an
-                # interval displaced by O(h^2) -- the same order as the discretisation
-                # error being measured -- and gives cell volumes that are not the
-                # solver's own.
-                #
-                # The count comes from the data, not from the refinement value, so a
-                # mesh that is not square in index space (nx2 != nx1) is handled
-                # correctly instead of being assigned the wrong cell width.
-                n_c = len(np.unique(c_vals_flat))
-                tol = 1.0e-9 * max(abs(hi - lo), 1.0)
-                if c_vals_flat.min() < lo - tol or c_vals_flat.max() > hi + tol:
-                    console.print(
-                        f"[bold yellow]Warning: coordinate '{c}' spans "
-                        f"[{c_vals_flat.min():.6g}, {c_vals_flat.max():.6g}] but "
-                        f"mms.domain says [{lo:.6g}, {hi:.6g}]. Cell bounds, cell "
-                        f"averages and cell volumes will all be wrong.[/bold yellow]"
-                    )
-
+            # Cell bounds, cell measures and the boundary trim depend only on the
+            # mesh, so they are computed once and shared by every measured field.
+            bounds_list = []
+            for c in coord_names:
+                c_vals = res.coordinates[c]
+                c_vals_flat = c_vals.ravel()
+                if c not in config.mms.domain:
+                    console.print(
+                        f"[bold yellow]Warning: mms.domain has no entry for coordinate "
+                        f"'{c}'; falling back to [0, 1]. Known keys: "
+                        f"{sorted(config.mms.domain)}. The adapter names the coordinates, "
+                        f"so mms.domain must use those names.[/bold yellow]"
+                    )
+                domain_val = config.mms.domain.get(c, [0.0, 1.0])
+                lo, hi = float(domain_val[0]), float(domain_val[1])
+
+                # Cell faces of a uniform grid, taken from the declared domain rather
+                # than inferred from the cell coordinate. A finite-volume code does not
+                # have to report the arithmetic midpoint: Athena++ writes the VOLUME
+                # CENTROID, which in cylindrical r sits at m + h^2/(12 m). Building the
+                # bounds as x1v +/- h/2 therefore integrates the exact solution over an
+                # interval displaced by O(h^2) -- the same order as the discretisation
+                # error being measured -- and gives cell volumes that are not the
+                # solver's own.
+                #
+                # The count comes from the data, not from the refinement value, so a
+                # mesh that is not square in index space (nx2 != nx1) is handled
+                # correctly instead of being assigned the wrong cell width.
+                n_c = len(np.unique(c_vals_flat))
+                tol = 1.0e-9 * max(abs(hi - lo), 1.0)
+                if c_vals_flat.min() < lo - tol or c_vals_flat.max() > hi + tol:
+                    console.print(
+                        f"[bold yellow]Warning: coordinate '{c}' spans "
+                        f"[{c_vals_flat.min():.6g}, {c_vals_flat.max():.6g}] but "
+                        f"mms.domain says [{lo:.6g}, {hi:.6g}]. Cell bounds, cell "
+                        f"averages and cell volumes will all be wrong.[/bold yellow]"
+                    )
+
                 bounds_list.append(cell_bounds_from_domain(c_vals_flat, lo, hi))
 
-            if config.study.reference == "cell_average":
-                from vvkit.norms.quadrature import cell_average_nd
-                with np.errstate(invalid='ignore', divide='ignore'):
-                    u_exact = cell_average_nd(
-                        u_exact_func, 
-                        bounds_list, 
-                        order=config.study.quadrature_order,
-                        coordinate_system=config.study.coordinate_system
-                    )
-                u_exact = u_exact.reshape(u_num.shape)
-                if np.isscalar(u_exact):
-                    u_exact = np.full_like(u_num, u_exact)
-            else:
-                kwargs = {c: res.coordinates[c] for c in coord_names}
-                with np.errstate(invalid='ignore', divide='ignore'):
-                    u_exact = u_exact_func(**kwargs)
-                if np.isscalar(u_exact):
-                    u_exact = np.full_like(u_num, u_exact)
-
+            n_cells = len(bounds_list[0])
             if res.cell_measures is not None:
-                measures = res.cell_measures
+                measures_full = np.asarray(res.cell_measures, dtype=np.float64).ravel()
+            elif config.study.type == "spatial":
+                from vvkit.norms.quadrature import compute_cell_volumes
+                measures_full = compute_cell_volumes(
+                    bounds_list,
+                    order=config.study.quadrature_order,
+                    coordinate_system=config.study.coordinate_system,
+                )
             else:
-                if config.study.type == "spatial":
-                    from vvkit.norms.quadrature import compute_cell_volumes
-                    measures = compute_cell_volumes(
-                        bounds_list,
-                        order=config.study.quadrature_order,
-                        coordinate_system=config.study.coordinate_system
-                    )
-                    measures = measures.reshape(u_num.shape)
-                else:
-                    measures = np.full_like(u_num, h_val)
+                measures_full = np.full(n_cells, h_val, dtype=np.float64)
 
-            if config.study.exclude_boundary_cells > 0:
-                n_ex = config.study.exclude_boundary_cells
-                if len(coord_names) == 1:
-                    u_num = u_num[n_ex:-n_ex]
-                    u_exact = u_exact[n_ex:-n_ex]
-                    measures = measures[n_ex:-n_ex]
-                else:
-                    # Construct a boolean mask based on unique coordinate values
-                    # This gracefully handles flat 1D representations of multi-dimensional arrays
-                    mask = np.ones_like(u_num, dtype=bool)
-                    for c in coord_names:
-                        c_vals = res.coordinates[c].ravel()
-                        u_vals = np.unique(c_vals)
-                        if len(u_vals) > 2 * n_ex:
-                            min_cutoff = u_vals[n_ex]
-                            max_cutoff = u_vals[-1 - n_ex]
-                            mask &= (c_vals >= min_cutoff) & (c_vals <= max_cutoff)
-                        else:
-                            mask[:] = False
-                            
-                    # For a multi-dimensional array, flattening first ensures boolean masking works seamlessly
-                    u_num = u_num.ravel()[mask].reshape(-1)
-                    u_exact = u_exact.ravel()[mask].reshape(-1)
-                    measures = measures.ravel()[mask].reshape(-1)
+            keep = np.ones(n_cells, dtype=bool)
+            n_ex = config.study.exclude_boundary_cells
+            if n_ex > 0:
+                for c in coord_names:
+                    c_vals = np.asarray(res.coordinates[c]).ravel()
+                    uniq = np.unique(c_vals)
+                    if len(uniq) > 2 * n_ex:
+                        keep &= (c_vals >= uniq[n_ex]) & (c_vals <= uniq[-1 - n_ex])
+                    else:
+                        keep[:] = False
 
-            err_diff = u_num - u_exact
-            for norm_name in config.study.norms:
-                if norm_name == "L1":
-                    err = compute_l1_norm(err_diff, measures)
-                elif norm_name == "L2":
-                    err = compute_l2_norm(err_diff, measures)
-                elif norm_name == "Linf":
-                    err = compute_linf_norm(err_diff)
-                else:
-                    console.print(f"[bold yellow]Warning: unknown norm {norm_name}[/]")
-                    continue
-                errors_by_norm[norm_name].append(err)
+            eval_symbols = [sp.Symbol(c) for c in coord_names]
 
-            if config.checks.conservation:
-                from vvkit.checks.conservation import check_conservation
-                for cons_cfg in config.checks.conservation:
-                    if cons_cfg.field in res.solution_fields:
-                        field_data = res.solution_fields[cons_cfg.field]
-                        q_final = float(np.sum(field_data * measures))
-                        
-                        # Use the exact solution as the reference initial state mass
-                        q_initial = float(np.sum(u_exact * measures))
-                        
-                        cons_res = check_conservation(np.array([q_initial, q_final]), factor=cons_cfg.factor)
-                        if not cons_res.is_conserved:
-                            console.print(f"[bold yellow]Conservation check failed for {cons_cfg.quantity} on {case.case_id} (imbalance: {cons_res.final_imbalance:.2e})[/]")
-
+            # One abscissa per case, shared by every field measured on it.
             h_vals.append(h_val)
-            # System response quantity for the GCI. A single sampled cell is not one:
-            # its value is whatever happens to sit at the array midpoint, it moves to a
-            # different physical location on every grid, and on a field that changes sign
-            # it produces a meaningless e21. The volume-weighted mean of the field is a
-            # genuine integral functional of the solution and converges with it.
-            total_measure = float(np.sum(measures))
-            solutions.append(float(np.sum(u_num * measures) / total_measure))
-            # Q_scale for normalising e21, per PROJECT_SPEC.md Section 3.4: the dynamic
-            # range of the field, so the relative error is measured against a scale the
-            # problem actually has rather than against max(|f1|, 1.0).
-            q_scales.append(float(np.max(u_num) - np.min(u_num)))
+
+            for f_name in field_names:
+                if f_name not in res.solution_fields:
+                    raise KeyError(
+                        f"the solver returned no field '{f_name}'; it returned "
+                        f"{sorted(res.solution_fields)}"
+                    )
+                u_num = np.asarray(res.solution_fields[f_name], dtype=np.float64).ravel()
+
+                u_sym = exact_solution_for(f_name)
+                u_sym_eval = u_sym
+                for fs in u_sym.free_symbols:
+                    fs_name = str(fs)
+                    if fs_name not in coord_names and fs_name in config.mms.domain:
+                        u_sym_eval = u_sym_eval.subs(fs, config.mms.domain[fs_name][1])
+                u_exact_func = sp.lambdify(eval_symbols, u_sym_eval, modules="numpy")
+
+                if config.study.reference == "cell_average":
+                    from vvkit.norms.quadrature import cell_average_nd
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        u_exact = cell_average_nd(
+                            u_exact_func,
+                            bounds_list,
+                            order=config.study.quadrature_order,
+                            coordinate_system=config.study.coordinate_system,
+                        )
+                else:
+                    kwargs = {
+                        c: np.asarray(res.coordinates[c]).ravel() for c in coord_names
+                    }
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        u_exact = u_exact_func(**kwargs)
+                u_exact = np.broadcast_to(
+                    np.asarray(u_exact, dtype=np.float64), u_num.shape
+                ).copy()
+
+                u_n = u_num[keep]
+                u_e = u_exact[keep]
+                meas = measures_full[keep]
+
+                err_diff = u_n - u_e
+                for norm_name in config.study.norms:
+                    if norm_name == "L1":
+                        err = compute_l1_norm(err_diff, meas)
+                    elif norm_name == "L2":
+                        err = compute_l2_norm(err_diff, meas)
+                    elif norm_name == "Linf":
+                        err = compute_linf_norm(err_diff)
+                    else:
+                        console.print(f"[bold yellow]Warning: unknown norm {norm_name}[/]")
+                        continue
+                    errors_by_series.setdefault((f_name, norm_name), []).append(err)
+
+                if config.checks.conservation:
+                    from vvkit.checks.conservation import check_conservation
+                    for cons_cfg in config.checks.conservation:
+                        if cons_cfg.field != f_name:
+                            continue
+                        q_final = float(np.sum(u_n * meas))
+                        q_initial = float(np.sum(u_e * meas))
+                        cons_res = check_conservation(
+                            np.array([q_initial, q_final]), factor=cons_cfg.factor
+                        )
+                        if not cons_res.is_conserved:
+                            console.print(
+                                f"[bold yellow]Conservation check failed for "
+                                f"{cons_cfg.quantity} on {case.case_id} "
+                                f"(imbalance: {cons_res.final_imbalance:.2e})[/]"
+                            )
+
+                # System response quantity for the GCI. A single sampled cell is not one:
+                # its value is whatever sits at the array midpoint, it moves to a
+                # different physical location on every grid, and on a field that changes
+                # sign it gives a meaningless e21. The volume-weighted mean is a genuine
+                # integral functional of the solution and converges with it. Q_scale is
+                # the field's dynamic range, per PROJECT_SPEC.md Section 3.4.
+                solutions_by_field.setdefault(f_name, []).append(
+                    float(np.sum(u_n * meas) / float(np.sum(meas)))
+                )
+                q_scales_by_field.setdefault(f_name, []).append(
+                    float(np.max(u_n) - np.min(u_n))
+                )
+
 
 
         except Exception as e:
@@ -360,135 +385,146 @@ def run(
     excluded_idxs: dict[str, int | None] = {}
     gci_table_rows: list[GCITableRow] = []
 
-    for norm_name in config.study.norms:
-        try:
-            errors_arr = np.array(errors_by_norm[norm_name])
-            if len(errors_arr) == 0:
-                continue
+    for f_name in field_names:
+        for norm_name in config.study.norms:
+            # A single-field study is labelled by the norm alone, so its reports and
+            # baselines stay comparable with those made before fields were split out.
+            series_label = (norm_name if len(field_names) == 1
+                            else f"{f_name}/{norm_name}")
+            # rich reads square brackets as markup, and a label containing a slash is
+            # swallowed silently rather than reported -- "[rho/L1] -> ..." prints as
+            # "    -> ...". Escape anything interpolated into console output.
+            label = escape(series_label)
+            try:
+                errors_arr = np.array(errors_by_series[(f_name, norm_name)])
+                if len(errors_arr) == 0:
+                    continue
             
-            min_idx = detect_roundoff_floor(errors_arr)
+                min_idx = detect_roundoff_floor(errors_arr)
         
-            if min_idx < len(errors_arr) - 1:
-                excluded_count = len(errors_arr) - min_idx - 1
-                if norm_name == config.study.norms[0]:
-                    console.print(f"[bold yellow]Warning ({norm_name}): Round-off floor detected at grid {grids[min_idx]}. Excluding {excluded_count} finer grids from metrics.[/bold yellow]")
-                h_vals_fit = h_vals[:min_idx + 1]
-                errors_fit = errors_by_norm[norm_name][:min_idx + 1]
-                sols_fit = solutions[:min_idx + 1]
-                q_scales_fit = q_scales[:min_idx + 1]
-                grids_fit = grids[:min_idx + 1]
-                excluded_idxs[norm_name] = min_idx
-            else:
-                h_vals_fit = h_vals
-                errors_fit = errors_by_norm[norm_name]
-                sols_fit = solutions
-                q_scales_fit = q_scales
-                grids_fit = grids
-                excluded_idxs[norm_name] = None
+                if min_idx < len(errors_arr) - 1:
+                    excluded_count = len(errors_arr) - min_idx - 1
+                    if norm_name == config.study.norms[0] and f_name == field_names[0]:
+                        console.print(f"[bold yellow]Warning ({norm_name}): Round-off floor detected at grid {grids[min_idx]}. Excluding {excluded_count} finer grids from metrics.[/bold yellow]")
+                    h_vals_fit = h_vals[:min_idx + 1]
+                    errors_fit = errors_by_series[(f_name, norm_name)][:min_idx + 1]
+                    sols_fit = solutions_by_field[f_name][:min_idx + 1]
+                    q_scales_fit = q_scales_by_field[f_name][:min_idx + 1]
+                    grids_fit = grids[:min_idx + 1]
+                    excluded_idxs[series_label] = min_idx
+                else:
+                    h_vals_fit = h_vals
+                    errors_fit = errors_by_series[(f_name, norm_name)]
+                    sols_fit = solutions_by_field[f_name]
+                    q_scales_fit = q_scales_by_field[f_name]
+                    grids_fit = grids
+                    excluded_idxs[series_label] = None
 
-            fit = compute_least_squares_order(np.array(h_vals_fit), np.array(errors_fit))
-            fitted_slopes[norm_name] = fit.order
+                fit = compute_least_squares_order(np.array(h_vals_fit), np.array(errors_fit))
+                fitted_slopes[series_label] = fit.order
 
-            pairwise_orders: list[float] = []
-            for j in range(len(errors_fit) - 1):
-                if errors_fit[j] > 0 and errors_fit[j + 1] > 0 and h_vals_fit[j] > h_vals_fit[j + 1]:
-                    pw = compute_pairwise_order(errors_fit[j], errors_fit[j + 1], h_vals_fit[j] / h_vals_fit[j + 1])
-                    pairwise_orders.append(float(pw))
+                pairwise_orders: list[float] = []
+                for j in range(len(errors_fit) - 1):
+                    if errors_fit[j] > 0 and errors_fit[j + 1] > 0 and h_vals_fit[j] > h_vals_fit[j + 1]:
+                        pw = compute_pairwise_order(errors_fit[j], errors_fit[j + 1], h_vals_fit[j] / h_vals_fit[j + 1])
+                        pairwise_orders.append(float(pw))
         
-            if len(sols_fit) >= 3:
-                gci = compute_gci(
-                    f1=sols_fit[-1],
-                    f2=sols_fit[-2],
-                    f3=sols_fit[-3],
-                    r21=grids_fit[-1]/grids_fit[-2],
-                    r32=grids_fit[-2]/grids_fit[-3],
-                    p=fit.order,
-                    q_scale=q_scales_fit[-1],
+                if len(sols_fit) >= 3:
+                    gci = compute_gci(
+                        f1=sols_fit[-1],
+                        f2=sols_fit[-2],
+                        f3=sols_fit[-3],
+                        r21=grids_fit[-1]/grids_fit[-2],
+                        r32=grids_fit[-2]/grids_fit[-3],
+                        p=fit.order,
+                        q_scale=q_scales_fit[-1],
+                    )
+                elif len(sols_fit) == 2:
+                    gci = compute_gci(
+                        f1=sols_fit[-1],
+                        f2=sols_fit[-2],
+                        f3=None,
+                        r21=grids_fit[-1]/grids_fit[-2],
+                        p=fit.order,
+                        q_scale=q_scales_fit[-1],
+                    )
+                else:
+                    raise ValueError(
+                        f"GCI needs at least 2 usable grids, {len(sols_fit)} left after "
+                        f"round-off screening."
+                    )
+
+                if norm_name == config.study.norms[0] and f_name == field_names[0] and len(sols_fit) >= 3:
+                    for k in range(len(sols_fit) - 2):
+                        f1_k, f2_k, f3_k = sols_fit[k + 2], sols_fit[k + 1], sols_fit[k]
+                        r21_k = grids_fit[k + 2] / grids_fit[k + 1]
+                        r32_k = grids_fit[k + 1] / grids_fit[k]
+                        gci_k = compute_gci(f1=f1_k, f2=f2_k, f3=f3_k, r21=r21_k, r32=r32_k,
+                                            p=fit.order, q_scale=q_scales_fit[k + 2])
+                        e21 = f2_k - f1_k
+                        e32 = f3_k - f2_k
+                        rc_val = float(e21 / e32) if e32 != 0.0 else 0.0
+                        gci_table_rows.append(GCITableRow(
+                            grid_triplet=f"{grids_fit[k+2]:.0f}/{grids_fit[k+1]:.0f}/{grids_fit[k]:.0f}",
+                            gci_fine=float(gci_k.gci_fine),
+                            safety_factor=gci_k.safety_factor,
+                            asymptotic_ratio=float(gci_k.asymptotic_ratio) if gci_k.asymptotic_ratio is not None else None,
+                            is_asymptotic=bool(gci_k.is_asymptotic),
+                            convergence_condition_rc=rc_val,
+                            convergence_state=str(gci_k.convergence_state.value),
+                        ))
+
+                passed = bool(abs(fit.order - config.study.expected_order) <= config.study.order_tolerance)
+                asymp_val = float(gci.asymptotic_ratio) if gci.asymptotic_ratio is not None else None
+        
+                norm_summaries.append(NormResultSummary(
+                    norm_name=norm_name,
+                        field_name=f_name,
+                    observed_order=float(fit.order),
+                    expected_order=config.study.expected_order,
+                    std_err=float(fit.std_err) if fit.std_err is not None else None,
+                    r_squared=float(fit.r_squared) if fit.r_squared is not None else None,
+                    order_passed=passed,
+                    gci_fine=float(gci.gci_fine),
+                    asymptotic_ratio=asymp_val,
+                    is_asymptotic=bool(gci.is_asymptotic),
+                    convergence_state=str(gci.convergence_state.value),
+                    pairwise_orders=pairwise_orders,
+                    errors_per_grid=[float(e) for e in errors_by_series[(f_name, norm_name)]],
+                ))
+        
+                expected = config.study.expected_order
+                console.print(f"  {label} -> Observed Order: {fit.order:.3f} (Expected: {expected:.3f}), R^2: {fit.r_squared:.4f}")
+            except Exception as exc:
+                # A norm whose diagnostics blow up must not cost the whole study. Every
+                # solver run has already happened by this point; discarding the report
+                # would throw that work away and leave nothing on disk to look at.
+                console.print(
+                    f"[bold red]{label}: could not be analysed -- {exc}[/bold red]"
                 )
-            elif len(sols_fit) == 2:
-                gci = compute_gci(
-                    f1=sols_fit[-1],
-                    f2=sols_fit[-2],
-                    f3=None,
-                    r21=grids_fit[-1]/grids_fit[-2],
-                    p=fit.order,
-                    q_scale=q_scales_fit[-1],
+                console.print(
+                    f"[yellow]  Reporting {label} as failed and continuing with the "
+                    f"remaining norms.[/yellow]"
                 )
-            else:
-                raise ValueError(
-                    f"GCI needs at least 2 usable grids, {len(sols_fit)} left after "
-                    f"round-off screening."
-                )
-
-            if norm_name == config.study.norms[0] and len(sols_fit) >= 3:
-                for k in range(len(sols_fit) - 2):
-                    f1_k, f2_k, f3_k = sols_fit[k + 2], sols_fit[k + 1], sols_fit[k]
-                    r21_k = grids_fit[k + 2] / grids_fit[k + 1]
-                    r32_k = grids_fit[k + 1] / grids_fit[k]
-                    gci_k = compute_gci(f1=f1_k, f2=f2_k, f3=f3_k, r21=r21_k, r32=r32_k,
-                                        p=fit.order, q_scale=q_scales_fit[k + 2])
-                    e21 = f2_k - f1_k
-                    e32 = f3_k - f2_k
-                    rc_val = float(e21 / e32) if e32 != 0.0 else 0.0
-                    gci_table_rows.append(GCITableRow(
-                        grid_triplet=f"{grids_fit[k+2]:.0f}/{grids_fit[k+1]:.0f}/{grids_fit[k]:.0f}",
-                        gci_fine=float(gci_k.gci_fine),
-                        safety_factor=gci_k.safety_factor,
-                        asymptotic_ratio=float(gci_k.asymptotic_ratio) if gci_k.asymptotic_ratio is not None else None,
-                        is_asymptotic=bool(gci_k.is_asymptotic),
-                        convergence_condition_rc=rc_val,
-                        convergence_state=str(gci_k.convergence_state.value),
-                    ))
-
-            passed = bool(abs(fit.order - config.study.expected_order) <= config.study.order_tolerance)
-            asymp_val = float(gci.asymptotic_ratio) if gci.asymptotic_ratio is not None else None
-        
-            norm_summaries.append(NormResultSummary(
-                norm_name=norm_name,
-                observed_order=float(fit.order),
-                expected_order=config.study.expected_order,
-                std_err=float(fit.std_err) if fit.std_err is not None else None,
-                r_squared=float(fit.r_squared) if fit.r_squared is not None else None,
-                order_passed=passed,
-                gci_fine=float(gci.gci_fine),
-                asymptotic_ratio=asymp_val,
-                is_asymptotic=bool(gci.is_asymptotic),
-                convergence_state=str(gci.convergence_state.value),
-                pairwise_orders=pairwise_orders,
-                errors_per_grid=[float(e) for e in errors_by_norm[norm_name]],
-            ))
-        
-            expected = config.study.expected_order
-            console.print(f"  [{norm_name}] -> Observed Order: {fit.order:.3f} (Expected: {expected:.3f}), R^2: {fit.r_squared:.4f}")
-        except Exception as exc:
-            # A norm whose diagnostics blow up must not cost the whole study. Every
-            # solver run has already happened by this point; discarding the report
-            # would throw that work away and leave nothing on disk to look at.
-            console.print(
-                f"[bold red]{norm_name}: could not be analysed -- {exc}[/bold red]"
-            )
-            console.print(
-                f"[yellow]  Reporting {norm_name} as failed and continuing with the "
-                f"remaining norms.[/yellow]"
-            )
-            fitted_slopes[norm_name] = float("nan")
-            excluded_idxs.setdefault(norm_name, None)
-            norm_summaries.append(NormResultSummary(
-                norm_name=norm_name,
-                observed_order=float("nan"),
-                expected_order=config.study.expected_order,
-                std_err=None,
-                r_squared=None,
-                order_passed=False,
-                gci_fine=float("nan"),
-                asymptotic_ratio=None,
-                is_asymptotic=False,
-                convergence_state="unavailable",
-                pairwise_orders=[],
-                errors_per_grid=[float(e) for e in errors_by_norm[norm_name]],
-                analysis_error=str(exc),
-            ))
-            continue
+                fitted_slopes[series_label] = float("nan")
+                excluded_idxs.setdefault(series_label, None)
+                norm_summaries.append(NormResultSummary(
+                    norm_name=norm_name,
+                        field_name=f_name,
+                    observed_order=float("nan"),
+                    expected_order=config.study.expected_order,
+                    std_err=None,
+                    r_squared=None,
+                    order_passed=False,
+                    gci_fine=float("nan"),
+                    asymptotic_ratio=None,
+                    is_asymptotic=False,
+                    convergence_state="unavailable",
+                    pairwise_orders=[],
+                    errors_per_grid=[float(e) for e in errors_by_series[(f_name, norm_name)]],
+                    analysis_error=str(exc),
+                ))
+                continue
 
     all_passed = all(ns.order_passed for ns in norm_summaries)
     verdict_str = "[bold green]PASSED[/]" if all_passed else "[bold red]FAILED[/]"
@@ -499,7 +535,10 @@ def run(
 
     generate_convergence_plot(
         np.array(h_vals),
-        errors_by_norm=errors_by_norm,
+        errors_by_norm={
+            (n if len(field_names) == 1 else f'{f}/{n}'): np.array(v)
+            for (f, n), v in errors_by_series.items()
+        },
         fitted_slopes=fitted_slopes,
         expected_slope=config.study.expected_order,
         output_path=plot_path,
