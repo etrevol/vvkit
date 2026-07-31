@@ -90,7 +90,13 @@ def emit_python_source(
         py_body = sp.pycode(expr)
         body = f"def {func_name}({args_str}):\n    return {py_body}"
 
-    return f"""import numpy as np
+    # sympy.pycode prints math.sin, math.pi and friends, so the module it prints
+    # against is the one that has to be imported. numpy alone left every emitted file
+    # raising NameError on its first call; the existing test only string-matched the
+    # output, so nothing ever ran it.
+    return f"""import math
+
+import numpy as np
 
 {body}
 """

@@ -672,12 +672,45 @@ def generate_mms(
         if not is_positive:
             console.print("[bold yellow]Warning: The manufactured solution is not strictly positive over the domain. Physical solvers may crash![/bold yellow]")
 
-        if language == "c":
-            code = emit_c_source(op_expr)
-        elif language == "cpp":
-            code = emit_cpp_source(op_expr)
+        # Signature of the emitted function. The emitters default to ("x", "t"), and
+        # nothing used to override it, so ANY problem with more than one spatial
+        # variable emitted a body referencing undeclared identifiers -- vvkit's own
+        # poisson_2d demo generates `double mms_source(double x, double t)` whose body
+        # uses `y`, and cylindrical_2d one that uses `r` and `z`. Neither compiles.
+        # Spatial variables first, in the order the operator declares them, time last.
+        if isinstance(prob_or_dict, dict):
+            spatial: list[str] = []
+            time_names: list[str] = []
+            for p in prob_or_dict.values():
+                for s in p.variables:
+                    if str(s) not in spatial:
+                        spatial.append(str(s))
+                if p.time_var and str(p.time_var) not in time_names:
+                    time_names.append(str(p.time_var))
         else:
-            code = emit_python_source(op_expr)
+            spatial = [str(s) for s in prob.variables]
+            time_names = [str(prob.time_var)] if prob.time_var else []
+        arg_names = spatial + [t for t in time_names if t not in spatial]
+
+        # Anything the source term references but the signature does not declare would
+        # be a free identifier in the generated file. Say so here rather than let the
+        # user find out from the compiler.
+        exprs = op_expr.values() if isinstance(op_expr, dict) else [op_expr]
+        free = {str(s) for e in exprs for s in e.free_symbols}
+        undeclared = sorted(free - set(arg_names))
+        if undeclared:
+            raise ValueError(
+                f"the source term references {undeclared}, which the emitted signature "
+                f"({', '.join(arg_names)}) does not declare. Add them to mms.domain, or "
+                f"give them numeric values in mms.symbols."
+            )
+
+        if language == "c":
+            code = emit_c_source(op_expr, arg_names=arg_names)
+        elif language == "cpp":
+            code = emit_cpp_source(op_expr, arg_names=arg_names)
+        else:
+            code = emit_python_source(op_expr, arg_names=arg_names)
 
         output.write_text(code, encoding="utf-8")
         console.print(f"[green]MMS source term successfully generated in {output}[/green]")

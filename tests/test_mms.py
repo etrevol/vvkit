@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import numpy as np
+import pytest
 import sympy as sp
 
 from vvkit.mms import (
@@ -78,3 +80,66 @@ def test_domain_positivity_and_presets() -> None:
     assert check_domain_positivity(expr_pos, [x], {"x": (0.0, 1.0)}) is True
     assert check_domain_positivity(expr_neg, [x], {"x": (-1.0, 1.0)}) is False
     assert check_domain_positivity(expr_pos, [x, t], {"x": (0.0, 1.0), "t": (0.0, 1.0)}) is True
+
+
+def test_emitters_declare_every_variable_and_evaluate_correctly() -> None:
+    """A multi-variable problem must emit a signature covering all of its variables.
+
+    The emitters accept arg_names but the CLI never passed one, so every non-1D problem
+    got the default ("x", "t") and produced a body referencing undeclared identifiers.
+    vvkit's own poisson_2d demo emitted `double mms_source(double x, double t)` with a
+    body using `y`; it cannot compile. This checks the signature covers the variables
+    AND that the emitted code computes the same numbers as the symbolic expression --
+    the acceptance test PROJECT_SPEC.md Section M2 asks for.
+    """
+    from vvkit.mms.emitters import emit_c_source, emit_cpp_source, emit_python_source
+
+    x, y, z = sp.symbols("x y z")
+    expr = -2 * sp.pi**2 * sp.sin(sp.pi * x) * sp.sin(sp.pi * y) + sp.cos(z)
+    args = ["x", "y", "z"]
+
+    c_code = emit_c_source(expr, arg_names=args)
+    assert "double mms_source(double x, double y, double z)" in c_code
+    cpp_code = emit_cpp_source(expr, arg_names=args)
+    assert 'extern "C" double mms_source(double x, double y, double z)' in cpp_code
+
+    # No identifier in the emitted body may be undeclared.
+    assert set(map(str, expr.free_symbols)) <= set(args)
+
+    py_code = emit_python_source(expr, arg_names=args)
+    namespace: dict[str, object] = {}
+    exec(py_code, namespace)  # noqa: S102 - exercising our own generated code
+    emitted = namespace["mms_source"]
+    reference = sp.lambdify((x, y, z), expr, modules="numpy")
+
+    rng = np.random.default_rng(20260801)
+    pts = rng.uniform(0.1, 0.9, size=(200, 3))
+    for px, py_, pz in pts:
+        assert emitted(px, py_, pz) == pytest.approx(
+            float(reference(px, py_, pz)), rel=1e-12, abs=1e-12
+        )
+
+
+def test_emitted_c_compiles_when_a_compiler_is_available() -> None:
+    """Compile the emitted C for real, so a syntax regression cannot pass unnoticed."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from vvkit.mms.emitters import emit_c_source
+
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no C compiler on PATH")
+
+    x, y = sp.symbols("x y")
+    code = emit_c_source(sp.sin(x) * sp.cos(y), arg_names=["x", "y"])
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "mms_source.c"
+        src.write_text(code, encoding="utf-8")
+        proc = subprocess.run(
+            [cc, "-c", "-o", str(Path(tmp) / "mms_source.o"), str(src)],
+            capture_output=True, text=True, check=False,
+        )
+    assert proc.returncode == 0, proc.stderr
