@@ -97,3 +97,15 @@ def test_config_models() -> None:
         study=StudyConfig(refinement=RefinementConfig(parameter="n", values=[10, 20])),
     )
     assert cfg.name == "test"
+
+
+def test_cli_module_binds_json() -> None:
+    """Regression: the baseline-drift block calls json.load, but json was never
+
+    imported at module scope. The NameError landed in a bare `except Exception` that
+    reported it as a failure to read the baseline file, so drift was silently never
+    computed and the message pointed at the wrong thing.
+    """
+    import vvkit.cli.main as cli_main
+
+    assert hasattr(cli_main, "json"), "cli.main must bind json for the drift report"

@@ -15,7 +15,9 @@
 """Typer CLI application entry point for vvkit."""
 
 import datetime
+import json
 import platform
+import sys
 import shutil
 from pathlib import Path
 from typing import Annotated
@@ -46,6 +48,18 @@ from vvkit.report.emitters import (
 from vvkit.report.plots import generate_conservation_plot, generate_convergence_plot
 from vvkit.runner.adapters import CaseSpec
 from vvkit.runner.matrix import create_adapter
+
+# The documented way to drive the Athena++ plugin is a Windows host talking to WSL, and
+# on Windows stdout defaults to the legacy code page. Every non-ASCII character vvkit
+# prints -- the em dash below, the bullets in `vv plugin info`, the delta in the baseline
+# drift line -- either arrives mangled or raises UnicodeEncodeError and takes the run
+# down with it after every solver case has already finished.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):  # pragma: no cover - depends on the host console
+            pass
 
 app = typer.Typer(
     name="vv",
@@ -546,7 +560,10 @@ def run(
                     console.print(f"  [{ns.norm_name}] Baseline Drift: Δp = {drift_p:+.3f}, ΔGCI = {drift_gci:+.2e}")
                 else:
                     console.print(f"  [{ns.norm_name}] No baseline data available.")
-        except Exception as e:
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            # Deliberately NOT a bare Exception. This handler used to swallow the
+            # NameError from json being unimported and report it as a failure to read
+            # the file, so the drift line never appeared and nothing said why.
             console.print(f"[bold yellow]Failed to read baseline for drift report: {e}[/]")
 
     if not all_passed:
