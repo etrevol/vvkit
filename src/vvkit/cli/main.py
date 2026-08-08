@@ -32,7 +32,7 @@ from rich.markup import escape
 from rich.traceback import Traceback
 
 import vvkit
-from vvkit.config import load_config
+from vvkit.config import ConfigError, load_config
 from vvkit.convergence import compute_gci, compute_least_squares_order
 from vvkit.convergence.order import compute_pairwise_order
 from vvkit.mms.emitters import emit_c_source, emit_cpp_source, emit_python_source
@@ -146,7 +146,11 @@ def run(
         raise typer.Exit(code=1)
 
     console.print(f"[cyan]Loading configuration from {config_path}...[/cyan]")
-    config = load_config(config_path)
+    try:
+        config = load_config(config_path)
+    except ConfigError as exc:
+        console.print(f"[bold red]{escape(str(exc))}[/]")
+        raise typer.Exit(code=1) from exc
 
     # 1. Exact solution(s). A dict is keyed by variable name, so a system of equations
     #    is measured variable by variable rather than collapsed to whichever entry the

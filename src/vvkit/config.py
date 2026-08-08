@@ -14,21 +14,36 @@
 
 """Pydantic configuration models for vvcase.yaml."""
 
+import difflib
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
-class ReaderConfig(BaseModel):
+class StrictModel(BaseModel):
+    """Base for every config model: an unknown key is an error, not a shrug.
+
+    Pydantic's default is to discard keys it does not recognise. For a configuration
+    file that is the worst possible behaviour, because the whole point of the file is to
+    say what to measure: a misspelled or misplaced key means the study silently measures
+    something other than what was written down, and the run still reports a confident
+    number. This repository shipped an example with a `solver.output:` block that is not
+    in the schema and was swallowed without a word.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReaderConfig(StrictModel):
     type: str
     file: str = "solution.npz"
     fields: dict[str, str] = Field(default_factory=dict)
     coords: dict[str, str] = Field(default_factory=dict)
 
 
-class SolverConfig(BaseModel):
+class SolverConfig(StrictModel):
     type: str = "command"
     command: list[str] = Field(default_factory=list)
     template: str | None = None
@@ -37,19 +52,19 @@ class SolverConfig(BaseModel):
     plugin_args: dict[str, Any] = Field(default_factory=dict)
 
 
-class MMSConfig(BaseModel):
+class MMSConfig(StrictModel):
     operator: str | dict[str, str]
     solution: str | dict[str, str]
     symbols: dict[str, float] = Field(default_factory=dict)
     domain: dict[str, list[float]] = Field(default_factory=dict)
 
 
-class RefinementConfig(BaseModel):
+class RefinementConfig(StrictModel):
     parameter: str
     values: list[float]
 
 
-class StudyConfig(BaseModel):
+class StudyConfig(StrictModel):
     type: Literal["spatial", "temporal"] = "spatial"
     refinement: RefinementConfig
     user_params: dict[str, Any] = Field(default_factory=dict)
@@ -62,7 +77,7 @@ class StudyConfig(BaseModel):
     order_tolerance: float = 0.2
 
 
-class ConservationCheckConfig(BaseModel):
+class ConservationCheckConfig(StrictModel):
     #: Human-readable name, used in the report.
     quantity: str
     #: Column of the solver's time series holding Q(t). This is the real check: a budget
@@ -91,16 +106,16 @@ class ConservationCheckConfig(BaseModel):
     factor: float = 100.0
 
 
-class ChecksConfig(BaseModel):
+class ChecksConfig(StrictModel):
     conservation: list[ConservationCheckConfig] = Field(default_factory=list)
 
 
-class ReportConfig(BaseModel):
+class ReportConfig(StrictModel):
     formats: list[str] = Field(default_factory=lambda: ["html", "json", "junit"])
     output_dir: str = "reports"
 
 
-class VVCaseConfig(BaseModel):
+class VVCaseConfig(StrictModel):
     version: int = 1
     name: str
     solver: SolverConfig
@@ -110,8 +125,53 @@ class VVCaseConfig(BaseModel):
     report: ReportConfig = Field(default_factory=ReportConfig)
 
 
-def load_config(path: Path) -> VVCaseConfig:
+class ConfigError(ValueError):
+    """A configuration file that cannot be trusted to mean what it says."""
+
+
+def _model_at(loc: tuple[Any, ...]) -> type[BaseModel] | None:
+    """Walk the schema to the model that owns `loc`, so its field names can be offered."""
+    model: type[BaseModel] | None = VVCaseConfig
+    for part in loc:
+        if model is None or not isinstance(part, str):
+            return model
+        field = model.model_fields.get(part)
+        if field is None:
+            return model
+        annotation = field.annotation
+        candidates = [annotation, *getattr(annotation, "__args__", ())]
+        model = next(
+            (c for c in candidates
+             if isinstance(c, type) and issubclass(c, BaseModel)),
+            None,
+        )
+    return model
+
+
+def load_config(path: Path | str) -> VVCaseConfig:
     """Load and validate a vvcase configuration file."""
+    path = Path(path)
     with path.open("r", encoding="utf-8") as f:
         data: dict[str, Any] = yaml.safe_load(f)
-    return VVCaseConfig.model_validate(data)
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: expected a mapping at the top level, got {type(data).__name__}.")
+
+    try:
+        return VVCaseConfig.model_validate(data)
+    except ValidationError as exc:
+        lines = [f"{path} is not a valid vvcase file:"]
+        for err in exc.errors():
+            where = ".".join(str(p) for p in err["loc"][:-1]) or "<top level>"
+            key = str(err["loc"][-1]) if err["loc"] else "?"
+            if err["type"] == "extra_forbidden":
+                owner = _model_at(err["loc"][:-1])
+                known = sorted(owner.model_fields) if owner else []
+                close = difflib.get_close_matches(key, known, n=1, cutoff=0.6)
+                hint = f" Did you mean '{close[0]}'?" if close else ""
+                lines.append(
+                    f"  {where}: unknown key '{key}'.{hint}"
+                    + (f" Valid keys here: {', '.join(known)}." if known else "")
+                )
+            else:
+                lines.append(f"  {where}.{key}: {err['msg']}")
+        raise ConfigError("\n".join(lines)) from exc

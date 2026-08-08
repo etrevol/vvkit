@@ -15,6 +15,8 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from typer.testing import CliRunner
 
 from vvkit.cli.main import app
@@ -143,3 +145,51 @@ def test_report_carries_one_entry_per_field_and_norm(tmp_path) -> None:
 
     pairs = {(n["field_name"], n["norm_name"]) for n in data["summary"]["norms"]}
     assert pairs == {("rho", "L1"), ("rho", "L2"), ("press", "L1"), ("press", "L2")}
+
+
+def test_unknown_config_key_is_an_error_with_a_suggestion(tmp_path) -> None:
+    """An unrecognised key must stop the run and name the key it probably meant.
+
+    Pydantic's default is to discard unknown keys. For a file whose entire job is to say
+    what to measure, that means a typo silently changes what is measured and the study
+    still reports a confident number. This repository shipped an example with a
+    `solver.output:` block that was swallowed without a word.
+    """
+    import textwrap
+
+    from vvkit.config import ConfigError, load_config
+
+    cfg = tmp_path / "vvcase.yaml"
+    cfg.write_text(textwrap.dedent("""
+        version: 1
+        name: demo
+        solver: {type: athena++, tempalte: solver.j2}
+        mms: {operator: "0", solution: "1", domain: {x: [0.0, 1.0]}}
+        study:
+          refinement: {parameter: nx1, values: [8, 16, 32]}
+          expected_ordr: 2.0
+    """), encoding="utf-8")
+
+    with pytest.raises(ConfigError) as exc:
+        load_config(cfg)
+
+    message = str(exc.value)
+    assert "unknown key 'tempalte'" in message
+    assert "Did you mean 'template'?" in message
+    assert "unknown key 'expected_ordr'" in message
+    assert "Did you mean 'expected_order'?" in message
+
+
+def test_every_shipped_example_config_validates() -> None:
+    """The examples are the documentation; a broken one teaches the wrong thing."""
+    import glob
+
+    from vvkit.config import load_config
+
+    paths = sorted(
+        glob.glob("examples/**/vvcase*.yaml", recursive=True)
+        + glob.glob("examples/**/cases/*.yaml", recursive=True)
+    )
+    assert paths, "no example configs found; run from the repository root"
+    for p in paths:
+        load_config(Path(p))

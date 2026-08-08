@@ -10,12 +10,8 @@ solver:
     use_wsl: true
     wsl_distro: Ubuntu
     output_stream: "out1"
-  output:
-    file_type: tab
-    fields:
-      rho: rho
-      vel1: vel1
-      vel2: vel2
+  # NOTE: a `solver.output:` block used to sit here. It is not in the schema and was
+  # silently discarded; the fields it named are set by `reader.fields` below.
   reader:
     type: csv
     coords:
