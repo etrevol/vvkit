@@ -32,7 +32,7 @@ from rich.markup import escape
 from rich.traceback import Traceback
 
 import vvkit
-from vvkit.api import plan_study, run_study
+from vvkit.api import StudyError, plan_study, run_study
 from vvkit.config import ConfigError, load_config
 from vvkit.convergence import compute_gci, compute_least_squares_order
 from vvkit.convergence.gci import ConvergenceState, GCIResult
@@ -226,6 +226,9 @@ def run(
     jobs: Annotated[int, typer.Option("--jobs", "-j", help="Cases to run at once (0 = one per CPU)")] = 1,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would run, and run nothing")] = False,
     quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only the verdict")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Re-run every case, ignoring the cache")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Echo the solver's own output")] = False,
+    only: Annotated[str | None, typer.Option("--only", help="Re-run only these refinement values, e.g. 256,512")] = None,
 ) -> None:
     """Run a verification study from a configuration file."""
     config_path = _resolve_config(config, config_path)
@@ -238,7 +241,27 @@ def run(
         _print_plan(plan_study(config, config_path, workdir_base), config_path)
         return
 
-    summary = run_study(config, config_path, workdir_base, jobs, console=out)
+    selected: list[float] | None = None
+    if only is not None:
+        try:
+            selected = [float(v) for v in only.replace(" ", "").split(",") if v]
+        except ValueError as exc:
+            console.print(f"[bold red]--only expects refinement values, got '{only}'.[/]")
+            raise typer.Exit(code=2) from exc
+        unknown = [v for v in selected if v not in config.study.refinement.values]
+        if unknown:
+            console.print(
+                f"[bold red]--only names {unknown}, which are not in "
+                f"study.refinement.values ({config.study.refinement.values}).[/]"
+            )
+            raise typer.Exit(code=2)
+
+    try:
+        summary = run_study(config, config_path, workdir_base, jobs, console=out,
+                            force=force, only=selected, verbose=verbose)
+    except StudyError as exc:
+        console.print(f"[bold red]{escape(str(exc))}[/]")
+        raise typer.Exit(code=1) from exc
 
     if quiet:
         # --quiet still says the one thing a caller cannot get from the exit code alone:

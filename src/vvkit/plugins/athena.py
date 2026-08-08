@@ -14,6 +14,7 @@
 
 """Athena++ specialized solver adapter plugin."""
 
+import hashlib
 import re
 import shlex
 import subprocess
@@ -153,13 +154,8 @@ report:
             self._clear_stale_output(workdir)
 
         input_file_path = workdir / "solver.in"
-        if self.template_path and self.template_path.exists():
-            template_str = self.template_path.read_text(encoding="utf-8")
-            rendered = jinja2.Template(template_str).render(
-                case=case,
-                refinement_value=case.refinement_value,
-                params=case.user_params,
-            )
+        rendered = self.render_input(case)
+        if rendered is not None:
             input_file_path.write_text(rendered, encoding="utf-8")
 
         # Prepare the command
@@ -296,6 +292,55 @@ report:
                 path.unlink()
                 removed += 1
         return removed
+
+    def render_input(self, case: CaseSpec) -> str | None:
+        """The input deck this case would be given, without running anything.
+
+        Separate from run() so the same text can be fingerprinted for the cache and
+        shown by `vv validate`.
+        """
+        if not (self.template_path and self.template_path.exists()):
+            return None
+        return jinja2.Template(
+            self.template_path.read_text(encoding="utf-8")
+        ).render(case=case, refinement_value=case.refinement_value,
+                 params=case.user_params)
+
+    def fingerprint(self, case: CaseSpec) -> str:
+        """Everything that decides what this case computes.
+
+        The rendered input and the binary. If both are unchanged, so is the answer, and
+        re-running the solver would spend minutes reproducing bytes that are already on
+        disk.
+        """
+        h = hashlib.sha256()
+        h.update((self.render_input(case) or "").encode("utf-8"))
+        h.update(str(self.executable).encode("utf-8"))
+        exe = Path(str(self.executable))
+        if exe.exists():
+            st = exe.stat()
+            h.update(f"{st.st_size}:{int(st.st_mtime)}".encode())
+        return h.hexdigest()
+
+    def read_existing(self, case: CaseSpec, workdir: Path) -> SolverResult | None:
+        """Re-read a completed run's output, without running the solver again."""
+        workdir = Path(workdir)
+        stream = self.config.plugin_args.get("output_stream", "out1")
+        tab_files = (sorted(workdir.glob(f"*.{stream}.*.tab"))
+                     or sorted(workdir.glob("*.tab")))
+        if not tab_files:
+            return None
+        coords, fields = self._parse_athena_tab(tab_files[-1])
+        return SolverResult(
+            case_id=case.case_id,
+            solution_fields=fields,
+            coordinates=coords,
+            wall_time=0.0,
+            exit_status=0,
+            stdout_path=workdir / "stdout.log",
+            stderr_path=workdir / "stderr.log",
+            history=self._parse_history(workdir),
+        )
 
     def _parse_history(self, workdir: Path) -> dict[str, np.ndarray]:
         """Parse Athena++ .hst history output into one array per column.

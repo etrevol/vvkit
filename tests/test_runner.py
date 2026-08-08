@@ -324,3 +324,65 @@ def test_report_dir_is_relative_to_the_config(tmp_path) -> None:
     # An absolute output_dir is taken literally.
     config.report.output_dir = str(tmp_path / "elsewhere")
     assert resolve_report_dir(config, cfg_path) == Path(tmp_path / "elsewhere")
+
+
+def test_a_case_is_not_re_run_when_nothing_changed(tmp_path) -> None:
+    """Re-running a study must not recompute a case whose input and binary are the same.
+
+    Every run used to re-execute every case, so a change that touched only the analysis
+    cost the whole ladder again -- ten minutes for a modest torus study, and hours for a
+    real one. This is the cache contract, expressed against a fake adapter so it does not
+    need a solver.
+    """
+    from vvkit.api import _cached_result, _record_cache
+    from vvkit.runner.adapters import CaseSpec, SolverResult
+
+    calls: list[str] = []
+
+    class FakeAdapter:
+        def __init__(self):
+            self.stamp = "v1"
+
+        def fingerprint(self, case):
+            return f"{case.case_id}:{self.stamp}"
+
+        def read_existing(self, case, workdir):
+            calls.append(case.case_id)
+            return SolverResult(case_id=case.case_id, solution_fields={"u": np.zeros(3)},
+                                coordinates={"x": np.zeros(3)})
+
+    adapter = FakeAdapter()
+    case = CaseSpec(case_id="case_64.0", refinement_parameter="nx1", refinement_value=64)
+    workdir = tmp_path / "case_64.0"
+    workdir.mkdir()
+
+    # Nothing recorded yet: no hit, so the case must run.
+    assert _cached_result(adapter, case, workdir) is None
+
+    _record_cache(adapter, case, workdir)
+    assert (workdir / ".vvkit-cache.json").exists()
+
+    hit = _cached_result(adapter, case, workdir)
+    assert hit is not None and hit.case_id == "case_64.0"
+    assert calls == ["case_64.0"], "a hit must re-read the output, not re-run the solver"
+
+    # Change what the case computes and the cache must stop applying. Otherwise editing
+    # a template or rebuilding the solver would silently keep reporting the old answer.
+    adapter.stamp = "v2"
+    assert _cached_result(adapter, case, workdir) is None
+
+
+def test_an_adapter_without_fingerprinting_never_gets_a_cache_hit(tmp_path) -> None:
+    """Opt-in per adapter: guessing would risk reporting stale numbers as fresh."""
+    from vvkit.api import _cached_result, _record_cache
+    from vvkit.runner.adapters import CaseSpec
+
+    class Bare:
+        pass
+
+    case = CaseSpec(case_id="case_8.0", refinement_parameter="n", refinement_value=8)
+    workdir = tmp_path / "case_8.0"
+    workdir.mkdir()
+    _record_cache(Bare(), case, workdir)
+    assert not (workdir / ".vvkit-cache.json").exists()
+    assert _cached_result(Bare(), case, workdir) is None

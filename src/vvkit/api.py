@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import platform
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -164,12 +165,73 @@ def plan_study(
     )
 
 
+CACHE_FILE = ".vvkit-cache.json"
+
+#: How much of a solver's output to echo under --verbose. Enough to see what it decided,
+#: not so much that four cases bury the study's own verdict.
+ECHO_LINES = 20
+
+
+def _echo_solver_output(console: Console, result: Any, case_id: str) -> None:
+    """Show what the solver said. Its stdout otherwise only ever reaches a file."""
+    path = getattr(result, "stdout_path", None)
+    if not path or not Path(path).exists():
+        return
+    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines:
+        return
+    console.print(f"[dim]--- {case_id} stdout (last {min(ECHO_LINES, len(lines))} lines)[/dim]")
+    for line in lines[-ECHO_LINES:]:
+        console.print(f"[dim]  | {escape(line)}[/dim]")
+
+
+def _cached_result(adapter: Any, case: CaseSpec, workdir: Path) -> Any:
+    """A previous run of this exact case, if there is one and it still applies.
+
+    Opt-in per adapter: one that cannot fingerprint what a case computes, or cannot
+    re-read its own output, simply never gets a hit. Guessing on its behalf would risk
+    reporting stale numbers as fresh, which is worse than re-running.
+    """
+    marker = Path(workdir) / CACHE_FILE
+    fingerprint = getattr(adapter, "fingerprint", None)
+    read_existing = getattr(adapter, "read_existing", None)
+    if fingerprint is None or read_existing is None or not marker.exists():
+        return None
+    try:
+        recorded = json.loads(marker.read_text(encoding="utf-8")).get("fingerprint")
+    except (OSError, ValueError):
+        return None
+    if recorded != fingerprint(case):
+        return None
+    return read_existing(case, workdir)
+
+
+def _record_cache(adapter: Any, case: CaseSpec, workdir: Path) -> None:
+    fingerprint = getattr(adapter, "fingerprint", None)
+    if fingerprint is None:
+        return
+    try:
+        (Path(workdir) / CACHE_FILE).write_text(
+            json.dumps({
+                "fingerprint": fingerprint(case),
+                "case_id": case.case_id,
+                "completed": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass  # a cache that cannot be written is not a reason to fail a study
+
+
 def run_study(
     config: VVCaseConfig,
     config_path: Path | None = None,
     workdir_base: Path = Path("workdir"),
     jobs: int = 1,
     console: Console | None = None,
+    force: bool = False,
+    only: list[float] | None = None,
+    verbose: bool = False,
 ) -> StudyResultSummary:
     """Run a verification study and return its result.
 
@@ -242,24 +304,70 @@ def run_study(
     )
 
     solver_results: dict[str, Any] = {}
-    if jobs == 1:
-        for c in cases:
-            console.print(f"  -> Running {c.case_id} in {workdir_base / c.case_id}")
-            solver_results[c.case_id] = adapter.run(c, workdir_base / c.case_id)
-    else:
+
+    # A case whose input and binary are unchanged has already been computed. Re-running
+    # it spends minutes reproducing bytes that are on disk, and the whole ladder gets
+    # re-executed for a change that touches only the analysis.
+    pending: list[CaseSpec] = []
+    for c in cases:
+        if only is not None and c.refinement_value not in only:
+            cached = _cached_result(adapter, c, workdir_base / c.case_id)
+            if cached is None:
+                raise StudyError(
+                    f"{c.case_id} was excluded by --only but has no cached result, so "
+                    f"the study cannot be completed. Run it once without --only."
+                )
+            solver_results[c.case_id] = cached
+            console.print(f"  -> {c.case_id} cached (not selected)")
+            continue
+        cached = None if force else _cached_result(adapter, c, workdir_base / c.case_id)
+        if cached is not None:
+            solver_results[c.case_id] = cached
+            console.print(f"  -> {c.case_id} [dim]cached[/dim]")
+        else:
+            pending.append(c)
+
+    def _run_one(c: CaseSpec) -> Any:
+        started = time.perf_counter()
+        res = adapter.run(c, workdir_base / c.case_id)
+        _record_cache(adapter, c, workdir_base / c.case_id)
+        return res, time.perf_counter() - started
+
+    if pending and jobs == 1:
+        for c in pending:
+            # A case can take minutes to hours, and the solver's own output goes to a
+            # file. Without a live indicator a working run and a hung one look exactly
+            # alike, which matters most for the failure mode where a timestep collapses
+            # and the solver burns CPU forever without crashing.
+            with console.status(
+                f"[cyan]{c.case_id}[/cyan] running in {workdir_base / c.case_id}",
+                spinner="dots",
+            ):
+                res, elapsed = _run_one(c)
+            solver_results[c.case_id] = res
+            console.print(f"  -> {c.case_id} finished in {elapsed:.1f} s")
+            if verbose:
+                _echo_solver_output(console, res, c.case_id)
+    elif pending:
         # Finest grid first. A case that costs more than all the others put together
         # decides the wall clock, and starting it last wastes exactly its own runtime.
-        queue = sorted(cases, key=lambda c: -c.refinement_value)
+        queue = sorted(pending, key=lambda c: -c.refinement_value)
+        done = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
             futures = {
-                pool.submit(adapter.run, c, workdir_base / c.case_id): c for c in queue
+                pool.submit(_run_one, c): c for c in queue
             }
             for fut in concurrent.futures.as_completed(futures):
                 c = futures[fut]
-                solver_results[c.case_id] = fut.result()
+                res, elapsed = fut.result()
+                solver_results[c.case_id] = res
+                done += 1
                 console.print(
-                    f"  -> {c.case_id} finished ({len(solver_results)}/{len(cases)})"
+                    f"  -> {c.case_id} finished in {elapsed:.1f} s "
+                    f"({done}/{len(pending)})"
                 )
+                if verbose:
+                    _echo_solver_output(console, res, c.case_id)
 
     for case in cases:
         n = case.refinement_value
