@@ -24,6 +24,9 @@ class ConvergenceState(Enum):
     MONOTONIC = "monotonic"
     OSCILLATORY = "oscillatory"
     DIVERGENT = "divergent"
+    #: No band could be formed. Distinct from the three above, which are statements
+    #: about how the solution converges; this one says the question was not answerable.
+    UNAVAILABLE = "unavailable"
 
 
 @dataclass

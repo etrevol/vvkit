@@ -19,7 +19,8 @@ For detailed installation instructions, architectural overview, mathematical the
 - **[Setup Guide](https://github.com/etrevol/vvkit/wiki/Getting-Started)**: How to install and configure `vvkit`.
 - **[Theory & Mathematical model](https://github.com/etrevol/vvkit/wiki/Theory-&-Mathematical-model)**: Deep dive into the verification mathematics ($L_1$, $L_2$, $L_\infty$ norms, Grid Convergence Index).
 - **[Verification Suite Demos](https://github.com/etrevol/vvkit/wiki/Demos)**: Explanation of the Python verification suites.
-- **[Athena++ Integration](https://github.com/etrevol/vvkit/wiki/Athena++-Integration)**: Full documentation of the automated Athena++ MHD verification plugin.
+- **[Verification Recipes](https://github.com/etrevol/vvkit/wiki/Verification-Recipes)**: Organised by the question you are answering — what order is my scheme, does my budget close, how do I manufacture a solution.
+- **[Athena++ Plugin](https://github.com/etrevol/vvkit/wiki/Athena++-Plugin)**: Reference for the Athena++ plugin, and the traps that have silently corrupted real studies.
 - **[Plugins and Adapters](https://github.com/etrevol/vvkit/wiki/Plugins-and-Adapters)**: How to write your own adapter for any C/C++/Fortran numerical solver.
 
 ---
@@ -43,9 +44,15 @@ For detailed installation instructions, architectural overview, mathematical the
 - **Athena++ Dedicated Plugin**:
   - Seamless, zero-configuration bridging between Windows and WSL for native compilation and execution.
   - Automatic `pathlib`-based output discovery and intelligent column mapping for Athena++ `.tab` dumps.
-- **Conservation & Invariant Checks**: Time-series discrete budget closure monitoring to pinpoint the exact time step where conservation departs from round-off bounds.
+  - `.hst` history parsing, so a study can follow a quantity over time rather than only at the end.
+  - Stale output cleared before each run, because Athena++ appends to its history and numbers dumps in sequence — a reused directory otherwise mixes two runs with nothing to show for it.
+- **Conservation & Invariant Checks**: Time-series discrete budget closure monitoring to pinpoint the exact time step where conservation departs from its bound, with `roundoff`, `absolute` and `relative` tolerances, unit reconciliation between a total and a rate, and a warning when the verdict is limited by the solver's output cadence rather than by the solver.
+- **Per-field measurement**: a system of equations is measured variable by variable, each against its own manufactured solution, instead of collapsing to whichever one came first.
+- **Coordinate reduction**: `study.reduce_over` volume-averages chosen coordinates before the norms, so an axisymmetric problem can be judged on its profile rather than on the full field.
+- **Concurrent sweeps**: `--jobs N` runs cases in parallel, finest grid first.
+- **Strict configuration**: an unknown key is an error that names the closest valid one, not something silently discarded.
 - **CI-Ready Reporting**: Offline-capable HTML reports, machine-readable JSON contracts (`schema_version: 1`), and JUnit XML for continuous integration pipelines.
-- **Pytest Integration**: Native `@pytest.mark.convergence(case="...")` test marker support.
+- **Pytest Integration**: `@pytest.mark.convergence(case="...")` collects a study as a test, failing it with the norms that missed their order and any budget that did not close. Opt-in via `--vvkit-run`, since a study invokes a solver.
 
 ---
 

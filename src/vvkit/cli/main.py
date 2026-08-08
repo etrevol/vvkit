@@ -34,6 +34,7 @@ from rich.traceback import Traceback
 import vvkit
 from vvkit.config import ConfigError, load_config
 from vvkit.convergence import compute_gci, compute_least_squares_order
+from vvkit.convergence.gci import ConvergenceState, GCIResult
 from vvkit.convergence.order import compute_pairwise_order
 from vvkit.mms.emitters import emit_c_source, emit_cpp_source, emit_python_source
 from vvkit.norms.norms import compute_l1_norm, compute_l2_norm, compute_linf_norm
@@ -491,7 +492,42 @@ def run(
                         pw = compute_pairwise_order(errors_fit[j], errors_fit[j + 1], h_vals_fit[j] / h_vals_fit[j + 1])
                         pairwise_orders.append(float(pw))
         
-                if len(sols_fit) >= 3:
+                # The system response quantity has to actually respond. For a CONSERVED
+                # field the volume-weighted mean is very nearly grid-independent, so
+                # e21 = f2 - f1 is the difference of two numbers that agree to round-off
+                # and every quantity built from it is noise. Measuring cylindrical scalar
+                # diffusion this way gave GCI = 1e-13 with an asymptotic ratio of 773 and
+                # a verdict of "oscillatory", next to norms converging at order 2.010
+                # with R^2 = 1.0000. Say the GCI is unavailable rather than print that.
+                # The comparison the GCI actually makes is between the two finest
+                # grids, so that is the difference that has to be meaningful.
+                e21_rel = (abs(sols_fit[-1] - sols_fit[-2]) / q_scales_fit[-1]
+                           if len(sols_fit) >= 2 and q_scales_fit[-1] else 0.0)
+                gci_unavailable = e21_rel <= 1.0e-12
+                if gci_unavailable:
+                    # NOT a study failure. The order came from the norms and is
+                    # unaffected; it is only the error band that cannot be formed. The
+                    # first version of this check raised, which failed a scalar-diffusion
+                    # study measuring order 2.047 with R^2 = 0.9999 -- exactly the kind
+                    # of confident wrong verdict the check exists to prevent.
+                    console.print(
+                        f"[yellow]{label}: GCI unavailable -- the response quantity "
+                        f"differs by {e21_rel:.1e} of the field's range between the two "
+                        f"finest grids, which is round-off. It is conserved, so no band "
+                        f"can be formed from differences that are pure cancellation. "
+                        f"The observed order is unaffected.[/yellow]"
+                    )
+
+                if gci_unavailable:
+                    gci = GCIResult(
+                        gci_fine=float("nan"),
+                        safety_factor=float("nan"),
+                        q_scale=q_scales_fit[-1] if q_scales_fit else 1.0,
+                        convergence_state=ConvergenceState.UNAVAILABLE,
+                        asymptotic_ratio=None,
+                        is_asymptotic=False,
+                    )
+                elif len(sols_fit) >= 3:
                     gci = compute_gci(
                         f1=sols_fit[-1],
                         f2=sols_fit[-2],
@@ -516,7 +552,8 @@ def run(
                         f"round-off screening."
                     )
 
-                if norm_name == config.study.norms[0] and f_name == field_names[0] and len(sols_fit) >= 3:
+                if (norm_name == config.study.norms[0] and f_name == field_names[0]
+                        and len(sols_fit) >= 3 and not gci_unavailable):
                     for k in range(len(sols_fit) - 2):
                         f1_k, f2_k, f3_k = sols_fit[k + 2], sols_fit[k + 1], sols_fit[k]
                         r21_k = grids_fit[k + 2] / grids_fit[k + 1]
