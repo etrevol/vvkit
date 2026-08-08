@@ -71,8 +71,90 @@ app = typer.Typer(
     name="vv",
     help="vvkit — Verification Harness for Numerical Solvers",
     add_completion=False,
+    # Bare `vv` used to print "Missing command" and nothing else. Someone who has just
+    # installed the tool and typed its name should be shown what it can do.
+    no_args_is_help=True,
 )
 console = Console()
+
+DEFAULT_CONFIG = Path("vvcase.yaml")
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        console.print(f"vvkit {vvkit.__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[bool, typer.Option(
+        "--version", callback=_version_callback, is_eager=True,
+        help="Show the version and exit.")] = False,
+) -> None:
+    """vvkit — Verification Harness for Numerical Solvers."""
+
+
+def _resolve_config(positional: Path | None, option: Path | None) -> Path:
+    """The config file, given either spelling.
+
+    It is the main argument of nearly every command, so it is positional; --config-path
+    stays as an alias because it is what every existing script and example passes.
+    """
+    if positional is not None and option is not None and positional != option:
+        console.print(
+            f"[bold red]Two different configuration files given: "
+            f"'{positional}' and --config-path '{option}'.[/]"
+        )
+        raise typer.Exit(code=2)
+    path = positional or option or DEFAULT_CONFIG
+    if not path.exists():
+        console.print(
+            f"[bold red]Error:[/] configuration file {path} not found."
+            + ("" if positional or option else
+               f" Pass one as an argument, or create {DEFAULT_CONFIG} here.")
+        )
+        raise typer.Exit(code=1)
+    return path
+
+
+def _print_plan(plan: Any, config_path: Path) -> None:
+    """Show what a study would do, so it can be checked before it costs anything."""
+    from rich.table import Table
+
+    console.print(f"[bold]{plan.name}[/]  ({config_path})")
+
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column("case")
+    table.add_column("refinement")
+    table.add_column("working directory")
+    for case, wd in zip(plan.cases, plan.workdirs):
+        table.add_row(case.case_id,
+                      f"{case.refinement_parameter} = {case.refinement_value:g}",
+                      str(wd))
+    console.print(table)
+
+    console.print(f"  measuring : {', '.join(plan.measured_fields) or '(all returned fields)'}")
+    console.print(f"  norms     : {', '.join(plan.norms)}")
+    console.print(f"  reports   : {plan.report_dir}")
+    for f in plan.report_files:
+        console.print(f"              {f.name}")
+
+    if plan.warnings:
+        console.print()
+        for w in plan.warnings:
+            console.print(f"[yellow]  warning: {escape(w)}[/yellow]")
+    else:
+        console.print("\n[green]  no warnings[/green]")
+
+
+def _load(path: Path) -> Any:
+    """Load a config, reporting a bad one as a diagnosis rather than a traceback."""
+    try:
+        return load_config(path)
+    except ConfigError as exc:
+        console.print(f"[bold red]{escape(str(exc))}[/]")
+        raise typer.Exit(code=1) from exc
 
 
 @app.command()
@@ -138,26 +220,36 @@ report:
 
 @app.command()
 def run(
-    config_path: Annotated[Path, typer.Option(help="Path to vvcase.yaml")] = Path("vvcase.yaml"),
+    config: Annotated[Path | None, typer.Argument(help="Path to vvcase.yaml")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config-path", help="Alias for the positional argument")] = None,
     workdir_base: Annotated[Path, typer.Option(help="Base working directory")] = Path("workdir"),
     jobs: Annotated[int, typer.Option("--jobs", "-j", help="Cases to run at once (0 = one per CPU)")] = 1,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would run, and run nothing")] = False,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Only the verdict")] = False,
 ) -> None:
     """Run a verification study from a configuration file."""
-    if not config_path.exists():
-        console.print(f"[bold red]Error:[/] Configuration file {config_path} not found.")
-        raise typer.Exit(code=1)
+    config_path = _resolve_config(config, config_path)
+    out = Console(quiet=True) if quiet else console
 
-    console.print(f"[cyan]Loading configuration from {config_path}...[/cyan]")
-    try:
-        config = load_config(config_path)
-    except ConfigError as exc:
-        console.print(f"[bold red]{escape(str(exc))}[/]")
-        raise typer.Exit(code=1) from exc
+    out.print(f"[cyan]Loading configuration from {config_path}...[/cyan]")
+    config = _load(config_path)
 
-    summary = run_study(config, config_path, workdir_base, jobs, console=console)
+    if dry_run:
+        _print_plan(plan_study(config, config_path, workdir_base), config_path)
+        return
+
+    summary = run_study(config, config_path, workdir_base, jobs, console=out)
+
+    if quiet:
+        # --quiet still says the one thing a caller cannot get from the exit code alone:
+        # which study this was.
+        console.print(
+            f"{config.name}: "
+            + ("[bold green]PASSED[/]" if summary.passed else "[bold red]FAILED[/]")
+        )
 
     leaks = [c for c in summary.conservation_results if not c.is_conserved]
-    if leaks:
+    if leaks and not quiet:
         console.print(
             f"[bold red]  -> {len(leaks)} conservation check(s) failed; "
             f"the study fails regardless of the observed order.[/]"
@@ -166,18 +258,41 @@ def run(
         raise typer.Exit(code=1)
 
 
-@app.command(name="mms")
-def generate_mms(
-    config_path: Annotated[Path, typer.Option(help="Path to vvcase.yaml")] = Path("vvcase.yaml"),
-    language: Annotated[str, typer.Option(help="Target language (c, cpp, python)")] = "c",
-    output: Annotated[Path, typer.Option(help="Output source file")] = Path("mms_source.c"),
+@app.command()
+def validate(
+    config: Annotated[Path | None, typer.Argument(help="Path to vvcase.yaml")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config-path", help="Alias for the positional argument")] = None,
+    workdir_base: Annotated[Path, typer.Option(help="Base working directory")] = Path("workdir"),
 ) -> None:
-    """Generate MMS source terms from a configuration file."""
-    if not config_path.exists():
-        console.print(f"[bold red]Error:[/] Configuration file {config_path} not found.")
+    """Check a configuration and show what it would run, without running anything.
+
+    Constructing a solver adapter can compile the solver -- for the Athena++ plugin it
+    runs configure and make -- so discovering that a key is misspelled should not cost a
+    three-minute build. Nothing here touches the solver.
+    """
+    config_path = _resolve_config(config, config_path)
+    cfg = _load(config_path)
+    plan = plan_study(cfg, config_path, workdir_base)
+    _print_plan(plan, config_path)
+    if plan.warnings:
         raise typer.Exit(code=1)
 
-    config = load_config(config_path)
+
+@app.command(name="mms")
+def generate_mms(
+    config: Annotated[Path | None, typer.Argument(help="Path to vvcase.yaml")] = None,
+    config_path: Annotated[Path | None, typer.Option("--config-path", help="Alias for the positional argument")] = None,
+    language: Annotated[str, typer.Option(help="Target language (c, cpp, python)")] = "c",
+    output: Annotated[Path | None, typer.Option(help="Output source file [default: mms_source.<ext>]")] = None,
+) -> None:
+    """Generate MMS source terms from a configuration file."""
+    config_path = _resolve_config(config, config_path)
+    config = _load(config_path)
+
+    # The default used to be mms_source.c whatever --language said, so `--language cpp`
+    # wrote C++ into a .c file.
+    if output is None:
+        output = Path(f"mms_source.{ {'c': 'c', 'cpp': 'cpp'}.get(language, 'py') }")
 
     # Simple derivation of source term S = L(u_m) using sympy
     # For full MMS, substitute u(x,t) with solution.
@@ -309,11 +424,55 @@ def report(
     if summary_data.get("plot_image_path"):
         summary_data["plot_image_path"] = Path(summary_data["plot_image_path"])
 
-    summary = StudyResultSummary(**summary_data)
+    for key in ("gci_table", "conservation_results", "environment", "mms_diagnostics"):
+        summary_data.pop(key, None)  # rendered from the raw dicts below, not re-typed
+    summary = StudyResultSummary(**{
+        k: v for k, v in summary_data.items()
+        if k in StudyResultSummary.__dataclass_fields__
+    })
+    summary.gci_table = [GCITableRow(**r) for r in data["summary"].get("gci_table", [])]
+    summary.conservation_results = [
+        ConservationResultSummary(**{
+            k: (Path(v) if k == "plot_image_path" and v else v) for k, v in c.items()
+        })
+        for c in data["summary"].get("conservation_results", [])
+    ]
+    if data["summary"].get("environment"):
+        summary.environment = EnvironmentInfo(**data["summary"]["environment"])
+    if data["summary"].get("mms_diagnostics"):
+        summary.mms_diagnostics = MMSDiagnostics(**data["summary"]["mms_diagnostics"])
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Redraw the plot rather than hoping the old PNG is still where the JSON says. The
+    # contract carries the grid sizes and every error series, so the figure is
+    # reproducible from it -- which is the point of calling it a contract.
+    if summary.grid_sizes and summary.norms:
+        plot_path = output_dir / f"{summary.name}_plot.png"
+        labels = [
+            (f"{n.field_name}/{n.norm_name}" if n.field_name and
+             len({x.field_name for x in summary.norms}) > 1 else n.norm_name)
+            for n in summary.norms
+        ]
+        generate_convergence_plot(
+            np.array(summary.grid_sizes),
+            errors_by_norm={
+                lbl: np.array(n.errors_per_grid)
+                for lbl, n in zip(labels, summary.norms) if n.errors_per_grid
+            },
+            fitted_slopes={lbl: n.observed_order for lbl, n in zip(labels, summary.norms)},
+            expected_slope=summary.norms[0].expected_order,
+            output_path=plot_path,
+            study_name=summary.name,
+        )
+        summary.plot_image_path = plot_path
 
     emit_html_report(summary, output_dir / f"{summary.name}.html")
     emit_junit_xml(summary, output_dir / f"{summary.name}.xml")
-    console.print(f"[green]Reports successfully regenerated in {output_dir}/[/green]")
+    # The JSON was previously the one format `report` would not re-emit, so
+    # "regenerate reports" left the machine-readable artefact behind.
+    emit_json_report(summary, output_dir / f"{summary.name}.json")
+    console.print(f"[green]Reports regenerated in {output_dir}/[/green]")
 
 
 @app.command()
