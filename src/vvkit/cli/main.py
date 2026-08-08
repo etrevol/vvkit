@@ -14,8 +14,10 @@
 
 """Typer CLI application entry point for vvkit."""
 
+import concurrent.futures
 import datetime
 import json
+import os
 import platform
 import sys
 import shutil
@@ -136,6 +138,7 @@ report:
 def run(
     config_path: Annotated[Path, typer.Option(help="Path to vvcase.yaml")] = Path("vvcase.yaml"),
     workdir_base: Annotated[Path, typer.Option(help="Base working directory")] = Path("workdir"),
+    jobs: Annotated[int, typer.Option("--jobs", "-j", help="Cases to run at once (0 = one per CPU)")] = 1,
 ) -> None:
     """Run a verification study from a configuration file."""
     if not config_path.exists():
@@ -181,20 +184,53 @@ def run(
     q_scales_by_field: dict[str, list[float]] = {}
     field_names: list[str] = []
 
-    console.print(f"[cyan]Executing {len(grids)} cases...[/cyan]")
-
-    for n in grids:
-        case = CaseSpec(
+    cases = [
+        CaseSpec(
             case_id=f"case_{n}",
             refinement_parameter=config.study.refinement.parameter,
             refinement_value=n,
             user_params=config.study.user_params,
         )
-        case_workdir = workdir_base / case.case_id
-        console.print(f"  -> Running {case.case_id} in {case_workdir}")
+        for n in grids
+    ]
 
+    if jobs == 0:
+        jobs = os.cpu_count() or 1
+    jobs = max(1, min(jobs, len(cases)))
+
+    # The cases are independent: each renders its own input into its own directory and
+    # runs its own solver process. Only the analysis afterwards has to be ordered, and
+    # that is cheap, so the sweep is where concurrency belongs.
+    console.print(
+        f"[cyan]Executing {len(cases)} cases"
+        + (f", {jobs} at a time" if jobs > 1 else "")
+        + "...[/cyan]"
+    )
+
+    solver_results: dict[str, Any] = {}
+    if jobs == 1:
+        for c in cases:
+            console.print(f"  -> Running {c.case_id} in {workdir_base / c.case_id}")
+            solver_results[c.case_id] = adapter.run(c, workdir_base / c.case_id)
+    else:
+        # Finest grid first. A case that costs more than all the others put together
+        # decides the wall clock, and starting it last wastes exactly its own runtime.
+        queue = sorted(cases, key=lambda c: -c.refinement_value)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = {
+                pool.submit(adapter.run, c, workdir_base / c.case_id): c for c in queue
+            }
+            for fut in concurrent.futures.as_completed(futures):
+                c = futures[fut]
+                solver_results[c.case_id] = fut.result()
+                console.print(
+                    f"  -> {c.case_id} finished ({len(solver_results)}/{len(cases)})"
+                )
+
+    for case in cases:
+        n = case.refinement_value
         try:
-            res = adapter.run(case, case_workdir)
+            res = solver_results[case.case_id]
             if res.exit_status != 0:
                 console.print(f"[bold red]Solver failed for {case.case_id} (exit code {res.exit_status})[/]")
                 raise typer.Exit(code=1)
