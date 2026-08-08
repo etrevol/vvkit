@@ -1,0 +1,17 @@
+# Line endings are decided here, not by whichever git happens to run.
+#
+# Without this the answer depends on each clone's core.autocrlf. This repository is
+# developed on Windows and its solver runs under WSL, so both gits see the same working
+# tree: one checked files out as CRLF, the other had no setting and read every one of
+# them as modified. `git status` reported 79 changed files and `git diff --stat` 8835
+# insertions where two files had really changed, and committing from the wrong side
+# would have rewritten the line endings of the entire repository in a single commit.
+* text=auto eol=lf
+
+# Generated and binary artefacts must never be normalised.
+*.png binary
+*.pdf binary
+*.pyc binary
+*.npz binary
+*.h5 binary
+*.hdf5 binary
