@@ -502,24 +502,155 @@ def report(
 def baseline_update(
     json_path: Annotated[Path, typer.Argument(help="Path to current study JSON result")],
 ) -> None:
-    """Update regression baselines with the current study result."""
-    import json
-    if not json_path.exists():
-        console.print(f"[bold red]Error:[/] JSON file {json_path} not found.")
+    """Deprecated: use `vv baseline update`."""
+    console.print("[yellow]`vv baseline-update` is now `vv baseline update`.[/yellow]")
+    _baseline_store(json_path, force=False)
+
+
+def _report_json_for(config_path: Path) -> Path:
+    """Where this study's JSON contract lives, worked out from its config."""
+    from vvkit.api import resolve_report_dir
+
+    config = _load(config_path)
+    return resolve_report_dir(config, config_path) / f"{config.name}.json"
+
+
+def _resolve_result(config: Path | None, json_path: Path | None) -> Path:
+    """A study result, named either by its config or by the JSON directly."""
+    if json_path is not None:
+        path = json_path
+    else:
+        path = _report_json_for(_resolve_config(config, None))
+    if not path.exists():
+        console.print(
+            f"[bold red]Error:[/] no study result at {path}. Run the study first."
+        )
         raise typer.Exit(code=1)
+    return path
 
+
+def _baseline_path(name: str) -> Path:
+    return Path("baselines") / f"{name}_baseline.json"
+
+
+def _baseline_store(json_path: Path, force: bool) -> None:
     data = json.loads(json_path.read_text(encoding="utf-8"))
-    name = data["summary"]["name"]
+    target = _baseline_path(data["summary"]["name"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and not force:
+        typer.confirm(f"Baseline {target} already exists. Overwrite?", abort=True)
+    shutil.copy(json_path, target)
+    console.print(f"[green]Baseline updated at {target}[/green]")
 
-    baselines_dir = Path("baselines")
-    baselines_dir.mkdir(exist_ok=True)
-    baseline_path = baselines_dir / f"{name}_baseline.json"
 
-    if baseline_path.exists():
-        typer.confirm(f"Baseline {baseline_path} already exists. Overwrite?", abort=True)
+baseline_app = typer.Typer(name="baseline", help="Record and compare regression baselines")
+app.add_typer(baseline_app)
 
-    shutil.copy(json_path, baseline_path)
-    console.print(f"[green]Baseline updated at {baseline_path}[/green]")
+
+@baseline_app.command("update")
+def baseline_update_cmd(
+    config: Annotated[Path | None, typer.Argument(help="Path to vvcase.yaml")] = None,
+    json_path: Annotated[Path | None, typer.Option("--json", help="Use this result file instead")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite without asking")] = False,
+) -> None:
+    """Record the current result as the baseline.
+
+    Takes the study's config, since that is what the user has in hand; the tool already
+    knows where the report went. Naming the JSON meant remembering a path that depends
+    on where the study was run from.
+    """
+    _baseline_store(_resolve_result(config, json_path), force)
+
+
+@baseline_app.command("list")
+def baseline_list() -> None:
+    """Show the recorded baselines."""
+    from rich.table import Table
+
+    paths = sorted(Path("baselines").glob("*_baseline.json"))
+    if not paths:
+        console.print("No baselines recorded here (looked in ./baselines).")
+        return
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column("study")
+    table.add_column("recorded")
+    table.add_column("verdict")
+    for p in paths:
+        try:
+            s = json.loads(p.read_text(encoding="utf-8"))["summary"]
+        except (OSError, ValueError, KeyError):
+            table.add_row(p.stem, "[red]unreadable[/red]", "")
+            continue
+        env = s.get("environment") or {}
+        table.add_row(s.get("name", p.stem), env.get("timestamp", "?"),
+                      "PASSED" if s.get("passed") else "FAILED")
+    console.print(table)
+
+
+@baseline_app.command("diff")
+def baseline_diff(
+    config: Annotated[Path | None, typer.Argument(help="Path to vvcase.yaml")] = None,
+    json_path: Annotated[Path | None, typer.Option("--json", help="Use this result file instead")] = None,
+) -> None:
+    """Compare the current result against the baseline.
+
+    Drift used to be visible only as a side effect of `vv run`, so there was no way to
+    ask the question without re-running the study.
+    """
+    from rich.table import Table
+
+    current_path = _resolve_result(config, json_path)
+    current = json.loads(current_path.read_text(encoding="utf-8"))["summary"]
+    base_path = _baseline_path(current["name"])
+    if not base_path.exists():
+        console.print(
+            f"[yellow]No baseline for '{current['name']}' at {base_path}. "
+            f"Record one with `vv baseline update`.[/yellow]"
+        )
+        raise typer.Exit(code=1)
+    baseline = json.loads(base_path.read_text(encoding="utf-8"))["summary"]
+
+    def series_key(norms: list[dict[str, Any]]) -> Any:
+        """Label a series the way `vv run` does, so the two can be compared by eye.
+
+        A single-field study is labelled by its norm alone, which also lets a baseline
+        recorded before fields were reported separately still line up.
+        """
+        multi = len({n.get("field_name") or "" for n in norms}) > 1
+        def key(n: dict[str, Any]) -> str:
+            field = n.get("field_name") or ""
+            return f"{field}/{n['norm_name']}" if (multi and field) else n["norm_name"]
+        return key
+
+    key = series_key(current.get("norms", []))
+    # Index the baseline both ways, so one recorded before fields were reported
+    # separately still lines up instead of showing every series as new.
+    base_norms: dict[str, Any] = {}
+    for n in baseline.get("norms", []):
+        base_norms.setdefault(n["norm_name"], n)
+        field = n.get("field_name") or ""
+        if field:
+            base_norms[f"{field}/{n['norm_name']}"] = n
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for col in ("series", "baseline p", "current p", "Δp", "ΔGCI"):
+        table.add_column(col)
+
+    moved = False
+    for n in current.get("norms", []):
+        b = base_norms.get(key(n)) or base_norms.get(n["norm_name"])
+        if b is None:
+            table.add_row(key(n), "—", f"{n['observed_order']:.3f}", "new", "")
+            moved = True
+            continue
+        dp = n["observed_order"] - b["observed_order"]
+        dg = (n.get("gci_fine") or 0.0) - (b.get("gci_fine") or 0.0)
+        if abs(dp) > 1e-9:
+            moved = True
+        table.add_row(key(n), f"{b['observed_order']:.3f}",
+                      f"{n['observed_order']:.3f}", f"{dp:+.3f}", f"{dg:+.2e}")
+    console.print(table)
+    console.print("[green]no drift[/green]" if not moved
+                  else "[yellow]the study has moved since the baseline[/yellow]")
 
 
 plugin_app = typer.Typer(name="plugin", help="Manage and inspect solver plugins")
