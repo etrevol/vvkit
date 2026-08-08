@@ -12,9 +12,59 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pytest
+"""The plugin must actually collect a study as a test, not just register a word."""
+
+pytest_plugins = ["pytester"]
 
 
-@pytest.mark.convergence(case="burgers_1d")
-def test_pytest_plugin_marker() -> None:
-    assert True
+def test_marker_is_registered(pytestconfig) -> None:
+    markers = pytestconfig.getini("markers")
+    assert any(m.startswith("convergence(") for m in markers)
+
+
+def test_marked_test_is_skipped_without_the_flag(pytester) -> None:
+    """A study runs a solver, so it must be opt-in -- and say so when it opts out.
+
+    Before this, the marker was registered and did nothing at all: a test marked
+    @pytest.mark.convergence passed without running anything, which is the worst
+    possible outcome for a verification suite.
+    """
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.convergence(case="nonexistent/vvcase.yaml")
+        def test_study():
+            pass
+        """
+    )
+    result = pytester.runpytest("-rs")
+    result.assert_outcomes(skipped=1)
+    result.stdout.fnmatch_lines(["*--vvkit-run*"])
+
+
+def test_marked_test_without_a_case_is_a_usage_error(pytester) -> None:
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.convergence
+        def test_study():
+            pass
+        """
+    )
+    result = pytester.runpytest("--vvkit-run")
+    assert result.ret != 0
+    result.stdout.fnmatch_lines(["*needs a case*"])
+
+
+def test_fixture_is_available(pytester) -> None:
+    """The fixture exists and is injectable, for tests that want the raw contract."""
+    pytester.makepyfile(
+        """
+        def test_fixture(vvkit_study):
+            assert callable(vvkit_study)
+        """
+    )
+    result = pytester.runpytest()
+    result.assert_outcomes(passed=1)
