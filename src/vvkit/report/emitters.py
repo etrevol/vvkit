@@ -63,6 +63,11 @@ class ConservationResultSummary:
     final_imbalance: float
     departure_step: int | None
     plot_image_path: Path | None = None
+    #: Which refinement case produced this budget. A budget is a property of one run,
+    #: not of a study, so a summary that does not name its run cannot be acted on.
+    case_id: str = ""
+    #: The bound the imbalance was compared against.
+    tolerance: float = 0.0
 
 
 @dataclass

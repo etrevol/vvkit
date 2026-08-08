@@ -36,6 +36,7 @@ def check_conservation(
     q_scale: float | None = None,
     factor: float = 100.0,
     eps: float = 2.220446049250313e-16,
+    tolerance: float | None = None,
 ) -> ConservationResult:
     """Check conservation budget closure over time.
 
@@ -63,7 +64,10 @@ def check_conservation(
         if source_series is not None and i < n_steps - 1:
             cum_source += source_series[i]
 
-    tol = factor * n_steps * eps
+    # An explicit tolerance wins. Without one the bound is the round-off floor, which is
+    # the tightest defensible choice but says nothing useful about a quantity limited by
+    # anything else -- a physical leak, a floor activation, a boundary condition.
+    tol = tolerance if tolerance is not None else factor * n_steps * eps
     final_imbalance = float(imbalance_series[-1])
 
     departure_step = None

@@ -63,9 +63,31 @@ class StudyConfig(BaseModel):
 
 
 class ConservationCheckConfig(BaseModel):
+    #: Human-readable name, used in the report.
     quantity: str
-    field: str
-    tolerance_mode: Literal["roundoff", "absolute"] = "roundoff"
+    #: Column of the solver's time series holding Q(t). This is the real check: a budget
+    #: either closes over time or it does not, and one snapshot cannot tell accretion
+    #: from a boundary leak.
+    history: str | None = None
+    #: Columns holding the inflow and outflow RATES. They are integrated against the
+    #: time column, so what belongs here is a rate in units of Q per unit time.
+    flux_in: str | None = None
+    flux_out: str | None = None
+    #: Time column, used to integrate the fluxes.
+    time: str = "time"
+    #: Multiplies the integrated flux, for when the flux and the quantity are not
+    #: expressed in the same units. A solver may well report a total in one system and
+    #: a rate in another -- Athena++ problem generators commonly scale a mass to solar
+    #: masses and an accretion rate to solar masses per YEAR while time stays in code
+    #: units -- and then a budget cannot close until the two are reconciled.
+    flux_scale: float = 1.0
+    #: Solution field, for the weaker single-snapshot comparison when there is no
+    #: time series to work with.
+    field: str | None = None
+    #: roundoff: factor * n_steps * eps, the tightest defensible bound.
+    #: absolute:  factor, taken literally.
+    #: relative:  factor * |Q(t0)|.
+    tolerance_mode: Literal["roundoff", "absolute", "relative"] = "roundoff"
     factor: float = 100.0
 
 

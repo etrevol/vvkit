@@ -182,6 +182,8 @@ def run(
     errors_by_series: dict[tuple[str, str], list[float]] = {}
     solutions_by_field: dict[str, list[float]] = {}
     q_scales_by_field: dict[str, list[float]] = {}
+    histories: list[dict[str, Any]] = []
+    snapshot_masses: dict[str, list[tuple[float, float]]] = {}
     field_names: list[str] = []
 
     cases = [
@@ -324,6 +326,7 @@ def run(
 
             # One abscissa per case, shared by every field measured on it.
             h_vals.append(h_val)
+            histories.append(res.history)
 
             for f_name in field_names:
                 if f_name not in res.solution_fields:
@@ -385,22 +388,14 @@ def run(
                         continue
                     errors_by_series.setdefault((f_name, norm_name), []).append(err)
 
-                if config.checks.conservation:
-                    from vvkit.checks.conservation import check_conservation
-                    for cons_cfg in config.checks.conservation:
-                        if cons_cfg.field != f_name:
-                            continue
-                        q_final = float(np.sum(u_n * meas))
-                        q_initial = float(np.sum(u_e * meas))
-                        cons_res = check_conservation(
-                            np.array([q_initial, q_final]), factor=cons_cfg.factor
-                        )
-                        if not cons_res.is_conserved:
-                            console.print(
-                                f"[bold yellow]Conservation check failed for "
-                                f"{cons_cfg.quantity} on {case.case_id} "
-                                f"(imbalance: {cons_res.final_imbalance:.2e})[/]"
-                            )
+                # Snapshot masses, for the fallback when a check names a solution field
+                # instead of a time series. Recorded here and judged after the loop, so
+                # the verdict reaches the report rather than a console warning nobody
+                # can act on afterwards.
+                if any(c.field == f_name for c in config.checks.conservation):
+                    snapshot_masses.setdefault(f_name, []).append(
+                        (float(np.sum(u_e * meas)), float(np.sum(u_n * meas)))
+                    )
 
                 # System response quantity for the GCI. A single sampled cell is not one:
                 # its value is whatever sits at the array midpoint, it moves to a
@@ -635,6 +630,97 @@ def run(
         pass
 
     conservation_summaries: list[ConservationResultSummary] = []
+    if config.checks.conservation:
+        from vvkit.checks.conservation import check_conservation
+
+        console.print("\n[cyan]Checking conservation...[/cyan]")
+        for cons_cfg in config.checks.conservation:
+            for idx, grid in enumerate(grids):
+                case_id = f"case_{grid}"
+                hist = histories[idx] if idx < len(histories) else {}
+                q_series = None
+                flux_in = flux_out = None
+                mode_note = ""
+
+                if cons_cfg.history:
+                    if cons_cfg.history not in hist:
+                        console.print(
+                            f"[bold yellow]{cons_cfg.quantity}: the solver produced no "
+                            f"time series named '{cons_cfg.history}' for {case_id}. "
+                            f"Available: {sorted(hist) or 'none'}[/bold yellow]"
+                        )
+                        continue
+                    q_series = np.asarray(hist[cons_cfg.history], dtype=np.float64)
+                    t = np.asarray(hist.get(cons_cfg.time, np.arange(len(q_series))),
+                                   dtype=np.float64)
+                    # mdot columns are RATES, so they are integrated against the time
+                    # column. check_conservation accumulates its flux arguments as
+                    # increments, so the multiplication by dt has to happen here.
+                    dt = np.diff(t, append=t[-1]) * cons_cfg.flux_scale
+                    if cons_cfg.flux_in and cons_cfg.flux_in in hist:
+                        flux_in = np.asarray(hist[cons_cfg.flux_in], np.float64) * dt
+                    if cons_cfg.flux_out and cons_cfg.flux_out in hist:
+                        flux_out = np.asarray(hist[cons_cfg.flux_out], np.float64) * dt
+                    if flux_in is not None and flux_out is None:
+                        flux_out = np.zeros_like(flux_in)
+                    if flux_out is not None and flux_in is None:
+                        flux_in = np.zeros_like(flux_out)
+                    mode_note = "time series"
+                elif cons_cfg.field and cons_cfg.field in snapshot_masses:
+                    # Weaker: two numbers, and the first is the EXACT solution's mass
+                    # rather than the run's own initial state. It answers "did the run
+                    # end up with the mass the analytic profile has", which is not the
+                    # same question as "was mass conserved".
+                    pair = snapshot_masses[cons_cfg.field][idx]
+                    q_series = np.array(pair, dtype=np.float64)
+                    mode_note = "snapshot vs exact solution (no time series)"
+                else:
+                    continue
+
+                q_scale = float(np.max(np.abs(q_series))) or 1.0
+                if cons_cfg.tolerance_mode == "absolute":
+                    tol = cons_cfg.factor
+                elif cons_cfg.tolerance_mode == "relative":
+                    tol = cons_cfg.factor * abs(float(q_series[0])) / q_scale
+                else:
+                    tol = None  # round-off floor, computed inside the check
+
+                cons_res = check_conservation(
+                    q_series, flux_in_series=flux_in, flux_out_series=flux_out,
+                    q_scale=q_scale, factor=cons_cfg.factor, tolerance=tol,
+                )
+                effective_tol = tol if tol is not None else (
+                    cons_cfg.factor * len(q_series) * 2.220446049250313e-16)
+
+                plot_path = None
+                if grid == grids[-1] and len(q_series) > 2:
+                    safe = "".join(c if c.isalnum() else "_" for c in cons_cfg.quantity)
+                    plot_path = Path(config.report.output_dir) / \
+                        f"{config.name}_conservation_{safe}.png"
+                    generate_conservation_plot(
+                        cons_res.imbalance_series, effective_tol,
+                        cons_res.departure_step, plot_path,
+                        quantity_name=cons_cfg.quantity,
+                    )
+
+                verdict = "ok" if cons_res.is_conserved else "FAILED"
+                colour = "green" if cons_res.is_conserved else "bold red"
+                console.print(
+                    f"  [{colour}]{cons_cfg.quantity} @ {case_id}: {verdict}[/] "
+                    f"imbalance {cons_res.final_imbalance:+.3e} vs tol {effective_tol:.3e}"
+                    + (f"  ({mode_note})" if mode_note else "")
+                )
+
+                conservation_summaries.append(ConservationResultSummary(
+                    quantity=cons_cfg.quantity,
+                    field_name=cons_cfg.history or cons_cfg.field or "",
+                    is_conserved=bool(cons_res.is_conserved),
+                    final_imbalance=float(cons_res.final_imbalance),
+                    departure_step=cons_res.departure_step,
+                    plot_image_path=plot_path,
+                    case_id=case_id,
+                    tolerance=float(effective_tol),
+                ))
 
     summary = StudyResultSummary(
         name=config.name,
@@ -677,7 +763,16 @@ def run(
             # the file, so the drift line never appeared and nothing said why.
             console.print(f"[bold yellow]Failed to read baseline for drift report: {e}[/]")
 
-    if not all_passed:
+    # A conservation failure is a study failure. The check runs after the order
+    # verdict is printed, so the exit status has to account for it here or a broken
+    # budget would leave CI green.
+    leaks = [c for c in conservation_summaries if not c.is_conserved]
+    if leaks:
+        console.print(
+            f"[bold red]  -> {len(leaks)} conservation check(s) failed; "
+            f"the study fails regardless of the observed order.[/]"
+        )
+    if not all_passed or leaks:
         raise typer.Exit(code=1)
 
 
