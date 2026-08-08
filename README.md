@@ -51,7 +51,7 @@ For detailed installation instructions, architectural overview, mathematical the
 - **Coordinate reduction**: `study.reduce_over` volume-averages chosen coordinates before the norms, so an axisymmetric problem can be judged on its profile rather than on the full field.
 - **Concurrent sweeps**: `--jobs N` runs cases in parallel, finest grid first.
 - **Cached cases**: a case whose rendered input and binary are unchanged is read back rather than recomputed, so editing a tolerance does not cost the whole ladder again. `--force` and `--only` for when it should.
-- **`vv validate`**: check a configuration and see the cases, fields and report destinations it resolves to, without constructing an adapter — which for the Athena++ plugin means compiling the solver.
+- **`vv dry-run`**: check a configuration and see the cases, fields and report destinations it resolves to, without constructing an adapter — which for the Athena++ plugin means compiling the solver.
 - **Python API**: `vvkit.api.run_study(config) -> StudyResultSummary` returns the result instead of printing it, so a study can be driven from a notebook or another tool.
 - **Strict configuration**: an unknown key is an error that names the closest valid one, not something silently discarded.
 - **CI-Ready Reporting**: Offline-capable HTML reports, machine-readable JSON contracts (`schema_version: 1`), and JUnit XML for continuous integration pipelines.

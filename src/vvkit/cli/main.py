@@ -281,13 +281,17 @@ def run(
         raise typer.Exit(code=1)
 
 
-@app.command()
-def validate(
+@app.command("dry-run")
+def dry_run_cmd(
     config: Annotated[Path | None, typer.Argument(help="Path to vvcase.yaml")] = None,
     config_path: Annotated[Path | None, typer.Option("--config-path", help="Alias for the positional argument")] = None,
     workdir_base: Annotated[Path, typer.Option(help="Base working directory")] = Path("workdir"),
 ) -> None:
-    """Check a configuration and show what it would run, without running anything.
+    """Show what a configuration would run, and run nothing.
+
+    Not called `validate`: in a verification and validation tool that word already means
+    "compare against reality", and this command does nothing of the sort. It checks a
+    configuration and resolves a plan.
 
     Constructing a solver adapter can compile the solver -- for the Athena++ plugin it
     runs configure and make -- so discovering that a key is misspelled should not cost a
