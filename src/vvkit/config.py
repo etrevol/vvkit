@@ -73,6 +73,12 @@ class StudyConfig(StrictModel):
     coordinate_system: Literal["cartesian", "cylindrical", "spherical_polar"] = "cartesian"
     norms: list[str] = Field(default_factory=lambda: ["L1", "L2", "Linf"])
     exclude_boundary_cells: int = 0
+    #: Coordinates to average out, volume-weighted, before the norms are taken.
+    #: An axisymmetric problem is usually judged on its radial profile: comparing the
+    #: full 2D field cell by cell measures the same physics plus the azimuthal scatter,
+    #: and reports a lower order for it. Both are legitimate; they are different
+    #: questions, and a study should be able to say which one it is asking.
+    reduce_over: list[str] = Field(default_factory=list)
     expected_order: float = 2.0
     order_tolerance: float = 0.2
 

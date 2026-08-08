@@ -138,6 +138,57 @@ def cell_bounds_from_domain(
     return np.column_stack((faces[idx], faces[idx + 1]))
 
 
+def reduce_over_coordinates(
+    values: npt.NDArray[np.float64],
+    measures: npt.NDArray[np.float64],
+    coord_arrays: dict[str, npt.NDArray[np.float64]],
+    reduce_over: list[str],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], dict[str, npt.NDArray[np.float64]]]:
+    """Volume-weighted average of `values` over the named coordinates.
+
+    Returns the reduced values, the summed measures of each group, and the surviving
+    coordinates. Grouping is by the exact coordinate values of the axes that remain,
+    which is what a structured mesh gives.
+
+    An axisymmetric problem is normally judged on its radial profile. Comparing the full
+    field cell by cell measures the discretisation error plus whatever azimuthal scatter
+    the run has, and reports a lower order for the sum of the two. Neither view is wrong
+    and they answer different questions, so which one a study is asking should be stated
+    in the study rather than baked into the tool.
+    """
+    if not reduce_over:
+        return values, measures, coord_arrays
+
+    keep = [c for c in coord_arrays if c not in reduce_over]
+    missing = [c for c in reduce_over if c not in coord_arrays]
+    if missing:
+        raise KeyError(
+            f"cannot reduce over {missing}: the solver reported coordinates "
+            f"{sorted(coord_arrays)}"
+        )
+    if not keep:
+        raise ValueError(
+            "reduce_over names every coordinate; that leaves a single number, which "
+            "no convergence study can be built from"
+        )
+
+    key = np.stack([np.asarray(coord_arrays[c]).ravel() for c in keep], axis=1)
+    _, inverse = np.unique(key, axis=0, return_inverse=True)
+    n_groups = int(inverse.max()) + 1
+
+    weight = np.bincount(inverse, weights=measures, minlength=n_groups)
+    weighted = np.bincount(inverse, weights=values * measures, minlength=n_groups)
+    reduced = np.divide(weighted, weight, out=np.zeros_like(weighted),
+                        where=weight > 0.0)
+
+    coords_out = {
+        c: np.bincount(inverse, weights=np.asarray(coord_arrays[c]).ravel() * measures,
+                       minlength=n_groups) / weight
+        for c in keep
+    }
+    return reduced, weight, coords_out
+
+
 def compute_cell_volumes(
     bounds_list: list[npt.NDArray[np.float64]],
     order: int = 5,

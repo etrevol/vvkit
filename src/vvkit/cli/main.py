@@ -379,6 +379,18 @@ def run(
                 u_e = u_exact[keep]
                 meas = measures_full[keep]
 
+                if config.study.reduce_over:
+                    from vvkit.norms.quadrature import reduce_over_coordinates
+                    coords_kept = {
+                        c: np.asarray(res.coordinates[c]).ravel()[keep]
+                        for c in coord_names
+                    }
+                    u_n, meas_r, _ = reduce_over_coordinates(
+                        u_n, meas, coords_kept, config.study.reduce_over)
+                    u_e, _, _ = reduce_over_coordinates(
+                        u_e, meas, coords_kept, config.study.reduce_over)
+                    meas = meas_r
+
                 err_diff = u_n - u_e
                 for norm_name in config.study.norms:
                     if norm_name == "L1":
@@ -640,6 +652,15 @@ def run(
     except Exception:
         pass
 
+    def effective_tol_probe(cfg: Any, series: np.ndarray) -> float:
+        """The bound a check will be judged against, for use before the check runs."""
+        scale = float(np.max(np.abs(series))) or 1.0
+        if cfg.tolerance_mode == "absolute":
+            return cfg.factor
+        if cfg.tolerance_mode == "relative":
+            return cfg.factor * abs(float(series[0])) / scale
+        return cfg.factor * len(series) * 2.220446049250313e-16
+
     conservation_summaries: list[ConservationResultSummary] = []
     if config.checks.conservation:
         from vvkit.checks.conservation import check_conservation
@@ -714,6 +735,24 @@ def run(
                         quantity_name=cons_cfg.quantity,
                     )
 
+                # Is the verdict a property of the physics, or of how often the solver
+                # was asked to write a history line? Recompute the flux integral from
+                # every second sample: if halving the sampling rate moves the answer by
+                # more than the tolerance itself, the integral is under-resolved and the
+                # check is measuring the output cadence.
+                sampling_warning = ""
+                if flux_in is not None and len(q_series) > 4:
+                    full = float(np.sum(flux_in[:-1] - flux_out[:-1]))
+                    half = float(np.sum((flux_in[:-1] - flux_out[:-1])[::2]) * 2.0)
+                    drift = abs(full - half) / q_scale
+                    if drift > effective_tol_probe(cons_cfg, q_series):
+                        sampling_warning = (
+                            f"  [!] halving the history sampling moves the flux integral "
+                            f"by {drift:.2e}, more than the tolerance: this check is "
+                            f"limited by the output cadence, not by the solver. Write "
+                            f"the history more often."
+                        )
+
                 verdict = "ok" if cons_res.is_conserved else "FAILED"
                 colour = "green" if cons_res.is_conserved else "bold red"
                 console.print(
@@ -721,6 +760,8 @@ def run(
                     f"imbalance {cons_res.final_imbalance:+.3e} vs tol {effective_tol:.3e}"
                     + (f"  ({mode_note})" if mode_note else "")
                 )
+                if sampling_warning:
+                    console.print(f"[yellow]{escape(sampling_warning)}[/yellow]")
 
                 conservation_summaries.append(ConservationResultSummary(
                     quantity=cons_cfg.quantity,

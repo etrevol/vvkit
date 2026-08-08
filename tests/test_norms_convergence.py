@@ -272,3 +272,34 @@ def test_error_series_diagnosis_names_the_right_cause() -> None:
     assert d.kind == "roundoff_floor"
     assert d.last_usable_index == 3
     assert "fewer than" in d.detail
+
+
+def test_reduce_over_coordinates_is_volume_weighted() -> None:
+    """Averaging out a coordinate must weight by cell measure, not by cell count."""
+    from vvkit.norms.quadrature import reduce_over_coordinates
+
+    # Two radii, three azimuths. The measures differ so an unweighted mean would differ
+    # from the right answer, which is what makes this worth asserting.
+    x = np.array([1.0, 1.0, 1.0, 2.0, 2.0, 2.0])
+    y = np.array([0.0, 1.0, 2.0, 0.0, 1.0, 2.0])
+    values = np.array([1.0, 2.0, 3.0, 10.0, 20.0, 30.0])
+    measures = np.array([1.0, 1.0, 2.0, 1.0, 1.0, 2.0])
+
+    reduced, weight, coords = reduce_over_coordinates(
+        values, measures, {"x": x, "y": y}, ["y"]
+    )
+
+    assert list(coords) == ["x"]
+    assert np.allclose(coords["x"], [1.0, 2.0])
+    assert np.allclose(weight, [4.0, 4.0])
+    assert np.allclose(reduced, [(1 + 2 + 6) / 4, (10 + 20 + 60) / 4])
+
+    # Nothing to reduce leaves everything untouched.
+    same, m2, c2 = reduce_over_coordinates(values, measures, {"x": x, "y": y}, [])
+    assert same is values and m2 is measures
+
+    with pytest.raises(KeyError, match="cannot reduce over"):
+        reduce_over_coordinates(values, measures, {"x": x, "y": y}, ["z"])
+
+    with pytest.raises(ValueError, match="every coordinate"):
+        reduce_over_coordinates(values, measures, {"x": x, "y": y}, ["x", "y"])
