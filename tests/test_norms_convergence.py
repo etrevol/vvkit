@@ -238,3 +238,37 @@ def test_cell_bounds_on_a_non_square_mesh() -> None:
     by = cell_bounds_from_domain(yf, 0.0, 1.0)
     assert np.allclose(bx[:, 1] - bx[:, 0], 2.0 / nx1)
     assert np.allclose(by[:, 1] - by[:, 0], 1.0 / nx2)
+
+
+def test_error_series_diagnosis_names_the_right_cause() -> None:
+    """Four shapes look alike to an arg-min and mean four different things."""
+    from vvkit.convergence.diagnostics import diagnose_error_series
+
+    # Still falling on the finest grid: nothing to exclude.
+    d = diagnose_error_series(np.array([1e-2, 1e-3, 1e-4, 1e-5]))
+    assert d.kind == "converging"
+    assert d.last_usable_index == 3
+
+    # A genuine round-off floor: falls, then turns up at the fine end.
+    d = diagnose_error_series(np.array([1e-2, 1e-3, 1e-4, 1e-5, 2e-5, 5e-5]))
+    assert d.kind == "roundoff_floor"
+    assert d.last_usable_index == 3
+
+    # Measured on a real accretion-torus study: the minimum is the COARSEST grid, where
+    # round-off cannot be the limit. Taking arg-min discarded three grids of four and
+    # announced a round-off floor at the coarse end.
+    d = diagnose_error_series(np.array([6.5696e-04, 1.1530e-03, 8.4168e-04, 8.2015e-04]))
+    assert d.kind == "not_converging"
+    assert d.last_usable_index == 3, "no grid may be discarded when none is better"
+    assert "COARSEST" in d.detail
+
+    # Falls and then flattens: a limit set by the problem, not by the arithmetic.
+    d = diagnose_error_series(np.array([1e-2, 1e-3, 1e-4, 1.02e-4, 1.01e-4]))
+    assert d.kind == "plateau"
+    assert d.last_usable_index == 4, "a plateau is not grounds for discarding grids"
+
+    # An upturn so early that cutting would leave too few points to fit.
+    d = diagnose_error_series(np.array([1e-4, 1e-6, 1e-3, 1e-2]))
+    assert d.kind == "roundoff_floor"
+    assert d.last_usable_index == 3
+    assert "fewer than" in d.detail

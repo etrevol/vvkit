@@ -422,7 +422,7 @@ def run(
 
     console.print("[cyan]Computing convergence metrics...[/cyan]")
 
-    from vvkit.convergence.diagnostics import detect_roundoff_floor
+    from vvkit.convergence.diagnostics import diagnose_error_series
     norm_summaries: list[NormResultSummary] = []
     fitted_slopes: dict[str, float] = {}
     excluded_idxs: dict[str, int | None] = {}
@@ -443,12 +443,19 @@ def run(
                 if len(errors_arr) == 0:
                     continue
             
-                min_idx = detect_roundoff_floor(errors_arr)
+                diagnosis = diagnose_error_series(errors_arr)
+                min_idx = diagnosis.last_usable_index
+                if diagnosis.kind != "converging":
+                    colour = {"roundoff_floor": "yellow",
+                              "plateau": "yellow",
+                              "not_converging": "bold red"}[diagnosis.kind]
+                    console.print(
+                        f"[{colour}]{label} ({diagnosis.kind.replace('_', ' ')}): "
+                        f"{escape(diagnosis.detail)}[/{colour}]"
+                    )
         
                 if min_idx < len(errors_arr) - 1:
                     excluded_count = len(errors_arr) - min_idx - 1
-                    if norm_name == config.study.norms[0] and f_name == field_names[0]:
-                        console.print(f"[bold yellow]Warning ({norm_name}): Round-off floor detected at grid {grids[min_idx]}. Excluding {excluded_count} finer grids from metrics.[/bold yellow]")
                     h_vals_fit = h_vals[:min_idx + 1]
                     errors_fit = errors_by_series[(f_name, norm_name)][:min_idx + 1]
                     sols_fit = solutions_by_field[f_name][:min_idx + 1]
