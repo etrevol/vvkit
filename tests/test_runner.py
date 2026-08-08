@@ -191,3 +191,32 @@ def test_athena_history_rejects_a_mismatched_header(tmp_path) -> None:
     adapter = AthenaPlusPlusAdapter(SolverConfig(type="athena++"))
     with pytest.raises(ValueError, match="does not match the problem generator"):
         adapter._parse_history(tmp_path)
+
+
+def test_stale_output_is_cleared_before_a_rerun(tmp_path) -> None:
+    """A reused case directory must not mix two runs together.
+
+    Athena++ appends to its history file and numbers .tab dumps in sequence, so a rerun
+    into an existing workdir leaves a .hst whose time column restarts partway down, and
+    leaves the previous run's final frames in place when the rerun is shorter. This
+    adapter reads the LAST frame it finds, so the study would then compare a snapshot
+    from a different run against the exact solution -- and report a confident order.
+    """
+    from vvkit.config import SolverConfig
+    from vvkit.plugins.athena import AthenaPlusPlusAdapter
+
+    for name in ("torus.block0.out1.00000.tab", "torus.block0.out1.00007.tab",
+                 "torus.hst", "torus.final.rst"):
+        (tmp_path / name).write_text("stale", encoding="utf-8")
+    (tmp_path / "solver.in").write_text("keep me", encoding="utf-8")
+    (tmp_path / "stdout.log").write_text("keep me too", encoding="utf-8")
+
+    adapter = AthenaPlusPlusAdapter(SolverConfig(type="athena++"))
+    removed = adapter._clear_stale_output(tmp_path)
+
+    assert removed == 4
+    assert not list(tmp_path.glob("*.tab"))
+    assert not list(tmp_path.glob("*.hst"))
+    # The rendered input and the logs are evidence about the run, not output of it.
+    assert (tmp_path / "solver.in").exists()
+    assert (tmp_path / "stdout.log").exists()

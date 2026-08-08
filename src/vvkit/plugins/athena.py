@@ -143,6 +143,8 @@ report:
     def run(self, case: CaseSpec, workdir: Path) -> SolverResult:
         workdir = workdir.resolve()
         workdir.mkdir(parents=True, exist_ok=True)
+        if self.config.plugin_args.get("clean_workdir", True):
+            self._clear_stale_output(workdir)
 
         input_file_path = workdir / "solver.in"
         if self.template_path and self.template_path.exists():
@@ -259,6 +261,35 @@ report:
                     fields[col] = data[:, idx]
                 
         return coords, fields
+
+    #: Output a previous run may have left behind. Athena++ opens its history file in
+    #: APPEND mode, and numbers .tab dumps sequentially, so a case directory that is
+    #: reused silently mixes two runs together.
+    STALE_PATTERNS = ("*.tab", "*.hst", "*.rst", "*.athdf", "*.athdf.xdmf", "*.vtk")
+
+    def _clear_stale_output(self, workdir: Path) -> int:
+        """Remove a previous run's output from a case directory.
+
+        Not housekeeping: leaving it there corrupts results without any sign.
+
+        Athena++ appends to its history file, so re-running a study into an existing
+        workdir produces a .hst whose time column restarts partway down. Every
+        time-series check then reads two runs as one. Measuring a torus this way gave a
+        mass imbalance of -7.5e-5 on a rerun against -1.9e-5 on the first run of exactly
+        the same case, with nothing to indicate which was real.
+
+        The .tab dumps are worse, because they look fine. They are numbered in sequence
+        and overwritten by name, so a shorter rerun leaves the longer previous run's
+        final frames in place -- and this adapter reads the LAST frame it finds. The
+        study would then compare a snapshot from a different run against the exact
+        solution and report a confident order for it.
+        """
+        removed = 0
+        for pattern in self.STALE_PATTERNS:
+            for path in workdir.glob(pattern):
+                path.unlink()
+                removed += 1
+        return removed
 
     def _parse_history(self, workdir: Path) -> dict[str, np.ndarray]:
         """Parse Athena++ .hst history output into one array per column.
