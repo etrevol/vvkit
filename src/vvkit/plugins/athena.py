@@ -141,8 +141,14 @@ report:
         return f"{src_path}/bin/{binary_name}"
 
     def run(self, case: CaseSpec, workdir: Path) -> SolverResult:
-        workdir = workdir.resolve()
+        # Create first, THEN resolve. Resolving a path that does not exist yet returns
+        # the extended-length form on Windows -- \?\UNC\wsl.localhost\... for a
+        # directory inside WSL -- and wsl.exe cannot translate that back to a Linux path,
+        # so the solver starts in the wrong directory and cannot find its own input. The
+        # symptom is a study that fails on its first run and succeeds on the second,
+        # once the directory happens to exist.
         workdir.mkdir(parents=True, exist_ok=True)
+        workdir = workdir.resolve()
         if self.config.plugin_args.get("clean_workdir", True):
             self._clear_stale_output(workdir)
 

@@ -220,3 +220,35 @@ def test_stale_output_is_cleared_before_a_rerun(tmp_path) -> None:
     # The rendered input and the logs are evidence about the run, not output of it.
     assert (tmp_path / "solver.in").exists()
     assert (tmp_path / "stdout.log").exists()
+
+
+def test_workdir_is_created_before_it_is_resolved(tmp_path, monkeypatch) -> None:
+    """Resolving a path that does not exist yet can change its form.
+
+    On Windows, Path.resolve() on a missing UNC path returns the extended-length
+    \\\\?\\UNC\\... spelling, and wsl.exe cannot translate that back to a Linux path:
+    the solver then starts in the wrong directory and cannot find the input that was
+    just written for it. The symptom is a study that fails on its first run and passes
+    on the second, once the directory happens to exist -- which reads as flakiness
+    rather than as a bug.
+    """
+    from vvkit.config import SolverConfig
+    from vvkit.plugins.athena import AthenaPlusPlusAdapter
+    from vvkit.runner.adapters import CaseSpec
+
+    adapter = AthenaPlusPlusAdapter(SolverConfig(type="athena++"))
+    target = tmp_path / "workdir" / "case_64.0"
+    assert not target.exists()
+
+    seen: dict[str, bool] = {}
+
+    def fake_run(*args, **kwargs):
+        seen["existed_before_run"] = target.exists()
+        raise FileNotFoundError("stop here; the directory is what is under test")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    case = CaseSpec(case_id="case_64.0", refinement_parameter="nx1", refinement_value=64)
+    with pytest.raises(FileNotFoundError):
+        adapter.run(case, target)
+
+    assert seen.get("existed_before_run") is True
