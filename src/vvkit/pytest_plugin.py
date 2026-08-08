@@ -31,12 +31,11 @@ For finer control, ask for the `vvkit_study` fixture and inspect the result your
 
     def test_orders(vvkit_study):
         summary = vvkit_study("studies/diffusion/vvcase.yaml")
-        assert summary["norms"][0]["observed_order"] > 1.9
+        assert summary.norms[0].observed_order > 1.9
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -68,39 +67,13 @@ def pytest_configure(config: Any) -> None:
     )
 
 
-def _run_study(config_path: Path, workdir: Path, jobs: int) -> dict[str, Any]:
-    """Run one study in-process and return its JSON contract.
-
-    Invoked through the CLI rather than around it, so a test measures exactly what
-    `vv run` measures -- if the two could drift apart, the test would stop being
-    evidence about the tool anyone actually uses.
-    """
-    from typer.testing import CliRunner
-
-    from vvkit.cli.main import app
-
-    config_path = Path(config_path).resolve()
-    result = CliRunner().invoke(
-        app,
-        ["run", "--config-path", str(config_path),
-         "--workdir-base", str(workdir), "--jobs", str(jobs)],
-        catch_exceptions=False,
-    )
-
-    # The report goes to report.output_dir relative to the process's working directory.
+def _run_study(config_path: Path, workdir: Path, jobs: int) -> Any:
+    """Run one study in-process and return its result summary."""
+    from vvkit.api import run_study
     from vvkit.config import load_config
 
-    cfg = load_config(config_path)
-    report = Path(cfg.report.output_dir) / f"{cfg.name}.json"
-    if not report.exists():
-        raise AssertionError(
-            f"{config_path.name}: the study left no JSON report at {report}.\n"
-            f"{result.output}"
-        )
-    contract = json.loads(report.read_text(encoding="utf-8"))
-    contract["_exit_code"] = result.exit_code
-    contract["_output"] = result.output
-    return contract
+    config_path = Path(config_path).resolve()
+    return run_study(load_config(config_path), config_path, workdir, jobs)
 
 
 @pytest.fixture
@@ -111,7 +84,7 @@ def vvkit_study(request: Any, tmp_path: Path) -> Any:
     about one norm, should be able to say so.
     """
 
-    def _run(case: str | Path, workdir: str | Path | None = None) -> dict[str, Any]:
+    def _run(case: str | Path, workdir: str | Path | None = None) -> Any:
         base = Path(workdir) if workdir else tmp_path / "workdir"
         return _run_study(Path(case), base, request.config.getoption("--vvkit-jobs"))
 
@@ -143,27 +116,26 @@ def pytest_runtest_call(item: Any) -> None:
         )
 
     workdir = Path(item.config.rootpath) / "workdir" / item.name
-    contract = _run_study(Path(case), workdir, item.config.getoption("--vvkit-jobs"))
-    item.stash  # noqa: B018 - keep the attribute access explicit for readers
-    item.vvkit_contract = contract
+    summary = _run_study(Path(case), workdir, item.config.getoption("--vvkit-jobs"))
+    item.vvkit_summary = summary
 
-    summary = contract.get("summary", {})
+    if summary.passed:
+        return
+
     failures = [
-        f"{n.get('field_name') or ''}/{n['norm_name']}".lstrip("/")
-        + f": observed {n['observed_order']:.3f} vs expected {n['expected_order']:.3f}"
-        + (f" ({n['analysis_error']})" if n.get("analysis_error") else "")
-        for n in summary.get("norms", [])
-        if not n.get("order_passed", False)
+        f"{(n.field_name + '/') if n.field_name else ''}{n.norm_name}: "
+        f"observed {n.observed_order:.3f} vs expected {n.expected_order:.3f}"
+        + (f" ({n.analysis_error})" if n.analysis_error else "")
+        for n in summary.norms
+        if not n.order_passed
     ]
     leaks = [
-        f"{c['quantity']} @ {c.get('case_id', '?')}: imbalance "
-        f"{c['final_imbalance']:.3e} over tolerance {c.get('tolerance', 0.0):.3e}"
-        for c in summary.get("conservation_results", [])
-        if not c.get("is_conserved", True)
+        f"{c.quantity} @ {c.case_id or '?'}: imbalance {c.final_imbalance:.3e} "
+        f"over tolerance {c.tolerance:.3e}"
+        for c in summary.conservation_results
+        if not c.is_conserved
     ]
-
-    if failures or leaks:
-        lines = [f"vvkit study '{summary.get('name', case)}' failed:"]
-        lines += [f"  order: {f}" for f in failures]
-        lines += [f"  conservation: {leak}" for leak in leaks]
-        pytest.fail("\n".join(lines), pytrace=False)
+    lines = [f"vvkit study '{summary.name}' failed:"]
+    lines += [f"  order: {f}" for f in failures]
+    lines += [f"  conservation: {leak}" for leak in leaks]
+    pytest.fail("\n".join(lines), pytrace=False)

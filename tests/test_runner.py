@@ -252,3 +252,75 @@ def test_workdir_is_created_before_it_is_resolved(tmp_path, monkeypatch) -> None
         adapter.run(case, target)
 
     assert seen.get("existed_before_run") is True
+
+
+def test_run_study_is_callable_and_silent(tmp_path) -> None:
+    """A study must be runnable as a function that returns its result.
+
+    The CLI used to be the only entry point: it printed and raised typer.Exit rather
+    than returning anything, so the pytest plugin had to invoke the command line, let it
+    serialise the summary to disk, and read it back in the same process that had just
+    computed it.
+    """
+    import inspect
+
+    from vvkit.api import plan_study, run_study
+
+    sig = inspect.signature(run_study)
+    assert "console" in sig.parameters, "output must be optional, for library use"
+    assert sig.return_annotation.endswith("StudyResultSummary")
+    assert "typer" not in inspect.getsource(run_study), "the library must not exit"
+
+
+def test_plan_study_resolves_without_touching_the_solver(tmp_path) -> None:
+    """Planning must not construct an adapter, which can compile the solver."""
+    import textwrap
+
+    from vvkit.api import plan_study
+    from vvkit.config import load_config
+
+    cfg_path = tmp_path / "vvcase.yaml"
+    cfg_path.write_text(textwrap.dedent("""
+        version: 1
+        name: demo
+        solver:
+          type: athena++
+          plugin_args: {athena_source: /nonexistent/athena, configure_args: ["--prob=x"]}
+        mms: {operator: "0", solution: "1", domain: {x: [0.0, 1.0]}}
+        study:
+          refinement: {parameter: nx1, values: [8, 16]}
+        report: {output_dir: out}
+    """), encoding="utf-8")
+
+    # athena_source points nowhere; constructing the adapter would try to build there.
+    plan = plan_study(load_config(cfg_path), cfg_path, tmp_path / "workdir")
+
+    assert [c.case_id for c in plan.cases] == ["case_8.0", "case_16.0"]
+    # Reports belong next to the config, not next to whatever the shell was standing in.
+    assert plan.report_dir == (cfg_path.parent / "out").resolve()
+    assert any("refinement level" in w for w in plan.warnings), plan.warnings
+
+
+def test_report_dir_is_relative_to_the_config(tmp_path) -> None:
+    import textwrap
+
+    from vvkit.api import resolve_report_dir
+    from vvkit.config import load_config
+
+    nested = tmp_path / "studies" / "a"
+    nested.mkdir(parents=True)
+    cfg_path = nested / "vvcase.yaml"
+    cfg_path.write_text(textwrap.dedent("""
+        version: 1
+        name: demo
+        solver: {type: command}
+        mms: {operator: "0", solution: "1", domain: {x: [0.0, 1.0]}}
+        study: {refinement: {parameter: nx1, values: [8, 16, 32]}}
+        report: {output_dir: reports}
+    """), encoding="utf-8")
+
+    config = load_config(cfg_path)
+    assert resolve_report_dir(config, cfg_path) == (nested / "reports").resolve()
+    # An absolute output_dir is taken literally.
+    config.report.output_dir = str(tmp_path / "elsewhere")
+    assert resolve_report_dir(config, cfg_path) == Path(tmp_path / "elsewhere")

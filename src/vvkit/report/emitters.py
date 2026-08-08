@@ -104,6 +104,10 @@ class StudyResultSummary:
     environment: EnvironmentInfo | None = None
     mms_diagnostics: MMSDiagnostics | None = None
     conservation_results: list[ConservationResultSummary] = field(default_factory=list)
+    #: The verdict. Every norm met its expected order and every budget closed. Carried
+    #: on the contract so a caller does not have to re-derive it from the parts, and so
+    #: the exit code and the JSON can never disagree.
+    passed: bool = False
 
 
 def _serialize_summary(summary: StudyResultSummary) -> dict[str, Any]:
