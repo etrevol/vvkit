@@ -41,6 +41,11 @@ class SolverResult:
     exit_status: int = 0
     stdout_path: Path | None = None
     stderr_path: Path | None = None
+    #: Time series produced by the solver, one array per column, all the same length.
+    #: A snapshot cannot show a budget closing or a quantity drifting, so anything a
+    #: study needs to follow over time -- conserved totals, boundary fluxes, diagnostic
+    #: counters -- arrives here rather than in solution_fields.
+    history: dict[str, npt.NDArray[np.float64]] = field(default_factory=dict)
 
 
 class SolverAdapter(Protocol):

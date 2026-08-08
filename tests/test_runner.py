@@ -147,3 +147,47 @@ def test_command_adapter(tmp_path: Path) -> None:
 
     assert res.exit_status == 0
     assert "u" in res.solution_fields
+
+
+def test_athena_history_reader(tmp_path) -> None:
+    """Athena++ .hst columns are named in a single comment line; parse them by name.
+
+    Without this the adapter could only see the last .tab snapshot, which cannot show a
+    budget closing over time. vvkit's own examples worked around it by parsing .hst with
+    np.loadtxt outside the CLI.
+    """
+    from vvkit.config import SolverConfig
+    from vvkit.plugins.athena import AthenaPlusPlusAdapter
+
+    hst = tmp_path / "torus.hst"
+    hst.write_text(
+        "# Athena++ history data\n"
+        "# [1]=time     [2]=dt       [3]=mass     [11]=disk_mass [13]=mdot_in\n"
+        "0.0000e+00 1.0e-05 5.0e+00 4.0e+00 0.0e+00\n"
+        "1.0000e-02 1.0e-05 5.0e+00 3.9e+00 1.0e-02\n"
+        "2.0000e-02 1.0e-05 5.0e+00 3.8e+00 1.0e-02\n",
+        encoding="utf-8",
+    )
+
+    adapter = AthenaPlusPlusAdapter(SolverConfig(type="athena++"))
+    hist = adapter._parse_history(tmp_path)
+
+    assert list(hist) == ["time", "dt", "mass", "disk_mass", "mdot_in"]
+    assert hist["disk_mass"].tolist() == [4.0, 3.9, 3.8]
+    assert hist["time"][-1] == pytest.approx(0.02)
+
+    # No history file at all is not an error: most problems do not write one.
+    assert adapter._parse_history(tmp_path / "empty") == {}
+
+
+def test_athena_history_rejects_a_mismatched_header(tmp_path) -> None:
+    """A column count that disagrees with the header means the wrong generator."""
+    from vvkit.config import SolverConfig
+    from vvkit.plugins.athena import AthenaPlusPlusAdapter
+
+    hst = tmp_path / "bad.hst"
+    hst.write_text("# [1]=time [2]=mass\n0.0 1.0 2.0\n", encoding="utf-8")
+
+    adapter = AthenaPlusPlusAdapter(SolverConfig(type="athena++"))
+    with pytest.raises(ValueError, match="does not match the problem generator"):
+        adapter._parse_history(tmp_path)

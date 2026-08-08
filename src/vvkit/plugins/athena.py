@@ -14,6 +14,7 @@
 
 """Athena++ specialized solver adapter plugin."""
 
+import re
 import shlex
 import subprocess
 import time
@@ -208,6 +209,7 @@ report:
             exit_status=proc.returncode,
             stdout_path=stdout_file,
             stderr_path=stderr_file,
+            history=self._parse_history(workdir),
         )
 
     def _parse_athena_tab(self, filepath: Path) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -257,3 +259,46 @@ report:
                     fields[col] = data[:, idx]
                 
         return coords, fields
+
+    def _parse_history(self, workdir: Path) -> dict[str, np.ndarray]:
+        """Parse Athena++ .hst history output into one array per column.
+
+        A .tab dump is a snapshot, so it can show what a field looks like but never
+        whether a budget closes: telling accretion from a boundary leak needs the inflow
+        and outflow rates as functions of time, not their final values. The header is a
+        single comment line of the form
+
+            # [1]=time     [2]=dt       [3]=mass     [11]=disk_mass ...
+
+        where the names past the built-ins are whatever the problem generator enrolled.
+        """
+        pattern = self.config.plugin_args.get("history_glob", "*.hst")
+        paths = sorted(workdir.glob(pattern))
+        if not paths:
+            return {}
+        path = paths[-1]
+
+        names: list[str] = []
+        rows: list[list[float]] = []
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("#"):
+                    if "]=" in line and not names:
+                        names = re.findall(r"\[\d+\]=(\S+)", line)
+                    continue
+                parts = line.split()
+                if parts:
+                    rows.append([float(v) for v in parts])
+
+        if not names or not rows:
+            return {}
+
+        arr = np.array(rows, dtype=np.float64)
+        if arr.shape[1] != len(names):
+            # A column count disagreeing with the header means the file is being read
+            # against the wrong generator. Say so rather than mis-label the columns.
+            raise ValueError(
+                f"{path.name}: the header names {len(names)} columns but the data has "
+                f"{arr.shape[1]}. This history file does not match the problem generator."
+            )
+        return {name: arr[:, i] for i, name in enumerate(names)}
