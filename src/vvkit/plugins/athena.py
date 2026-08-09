@@ -15,6 +15,7 @@
 """Athena++ specialized solver adapter plugin."""
 
 import hashlib
+import os
 import re
 import shlex
 import subprocess
@@ -96,13 +97,31 @@ report:
         self.timeout_s = config.timeout_s
         self.template_path = Path(config.template) if config.template else None
 
-        self.athena_source = config.plugin_args.get("athena_source")
+        self.athena_source = self._expand(config.plugin_args.get("athena_source"))
         self.configure_args = config.plugin_args.get("configure_args", [])
         
         if self.athena_source:
             self.executable = self._build_athena()
         else:
-            self.executable = config.plugin_args.get("executable", "athena")
+            self.executable = self._expand(config.plugin_args.get("executable", "athena"))
+
+    @staticmethod
+    def _expand(value):
+        """Expand ~ and ${VAR} in a path.
+
+        A binary lives outside the study, so its location has to be written down, and an
+        absolute path ties the config to one machine and one checkout. Moving studies
+        between a worktree and the main tree otherwise means rewriting every config, in
+        both directions, every time.
+
+        With expansion a config can say ${ATHENA_ROOT}/bin/athena and stay correct
+        wherever it is checked out. An unset variable is left as written rather than
+        replaced by nothing, so the failure names the variable instead of reporting that
+        "/bin/athena" could not be found.
+        """
+        if not value:
+            return value
+        return os.path.expandvars(os.path.expanduser(str(value)))
 
     def _build_athena(self) -> str:
         """Build Athena++ if source is provided and return the path to the executable."""
