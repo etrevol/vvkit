@@ -107,6 +107,7 @@ def generate_convergence_plot(
     fig.tight_layout()
 
     fig.savefig(output_path)
+    fig.savefig(output_path.with_suffix(".svg"))
     plt.close(fig)
 
 
@@ -143,4 +144,5 @@ def generate_conservation_plot(
     fig.tight_layout()
 
     fig.savefig(output_path)
+    fig.savefig(output_path.with_suffix(".svg"))
     plt.close(fig)
