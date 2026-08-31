@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from rich.console import Console
 
 from vvkit.config import StrictModel, ConfigError
-from vvkit.api import run_study, load_config, StudyError, resolve_report_dir
+from vvkit.api import StudyError, resolve_report_dir, run_study
+from vvkit.config import load_config
 from vvkit.report.campaign_report import (
     CampaignIndex,
     StudyIndexEntry,
@@ -180,7 +181,7 @@ def report_campaign(config_path: Path) -> bool:
     try:
         config = load_campaign(config_path)
     except ConfigError as exc:
-        raise RuntimeError(str(exc))
+        raise RuntimeError(str(exc)) from exc
         
     index = _build_campaign_index(config, config_path)
     
@@ -197,7 +198,7 @@ def run_campaign(config_path: Path, jobs: int, force: bool, console: Console | N
     try:
         config = load_campaign(config_path)
     except ConfigError as exc:
-        raise RuntimeError(str(exc))
+        raise RuntimeError(str(exc)) from exc
 
     base_dir = config_path.parent
     
@@ -216,6 +217,17 @@ def run_campaign(config_path: Path, jobs: int, force: bool, console: Console | N
                 run_study(study_config, study_yaml_path, workdir_base, jobs, console=console, force=force)
             except StudyError as e:
                 console.print(f"[bold red]Study error for {study_item.path}: {e}[/bold red]")
+            except Exception as e:  # noqa: BLE001 -- see below
+                # Deliberately broad. The entire point of a campaign runner is to run
+                # every study and report which of them failed; letting one study's
+                # exception escape kills the run and loses the results of the studies
+                # that had already succeeded. A missing solver binary raises
+                # FileNotFoundError, not StudyError, and used to take the campaign with
+                # it. The study is recorded as failed by the index, which finds no JSON
+                # for it, so nothing is swallowed -- only kept from being fatal.
+                console.print(
+                    f"[bold red]{study_item.path} raised {type(e).__name__}: {e}[/bold red]"
+                )
         except ConfigError as e:
             console.print(f"[bold red]Config error for {study_item.path}: {e}[/bold red]")
             

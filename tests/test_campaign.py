@@ -5,7 +5,7 @@ from pathlib import Path
 from vvkit.campaign import load_campaign, run_campaign, report_campaign
 from vvkit.config import ConfigError
 from vvkit.report.campaign_report import CampaignIndex
-from vvkit.api import load_config
+from vvkit.config import load_config
 
 def test_campaign_strict_keys(tmp_path: Path):
     yaml_file = tmp_path / "campaign.yaml"
