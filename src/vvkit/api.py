@@ -52,11 +52,13 @@ from vvkit.convergence.order import compute_pairwise_order
 from vvkit.norms.norms import compute_l1_norm, compute_l2_norm, compute_linf_norm
 from vvkit.norms.quadrature import cell_bounds_from_domain
 from vvkit.report.emitters import (
+    CaseCost,
     ConservationResultSummary,
     EnvironmentInfo,
     GCITableRow,
     MMSDiagnostics,
     NormResultSummary,
+    SolverInfo,
     StudyResultSummary,
     emit_html_report,
     emit_json_report,
@@ -221,6 +223,15 @@ def _record_cache(adapter: Any, case: CaseSpec, workdir: Path) -> None:
         )
     except OSError:
         pass  # a cache that cannot be written is not a reason to fail a study
+
+
+def _series_label(ns: Any) -> str:
+    """Name one error series as "field/norm", or just "norm" for a single field.
+
+    Written without square brackets on purpose: Rich reads ``[rho/L1]`` as a markup
+    tag and prints nothing at all where the label should be.
+    """
+    return f"{ns.field_name}/{ns.norm_name}" if ns.field_name else str(ns.norm_name)
 
 
 def run_study(
@@ -402,42 +413,78 @@ def run_study(
 
             # Cell bounds, cell measures and the boundary trim depend only on the
             # mesh, so they are computed once and shared by every measured field.
-            bounds_list = []
-            for c in coord_names:
-                c_vals = res.coordinates[c]
-                c_vals_flat = c_vals.ravel()
-                if c not in config.mms.domain:
-                    console.print(
-                        f"[bold yellow]Warning: mms.domain has no entry for coordinate "
-                        f"'{c}'; falling back to [0, 1]. Known keys: "
-                        f"{sorted(config.mms.domain)}. The adapter names the coordinates, "
-                        f"so mms.domain must use those names.[/bold yellow]"
-                    )
-                domain_val = config.mms.domain.get(c, [0.0, 1.0])
-                lo, hi = float(domain_val[0]), float(domain_val[1])
-
-                # Cell faces of a uniform grid, taken from the declared domain rather
-                # than inferred from the cell coordinate. A finite-volume code does not
-                # have to report the arithmetic midpoint: Athena++ writes the VOLUME
-                # CENTROID, which in cylindrical r sits at m + h^2/(12 m). Building the
-                # bounds as x1v +/- h/2 therefore integrates the exact solution over an
-                # interval displaced by O(h^2) -- the same order as the discretisation
-                # error being measured -- and gives cell volumes that are not the
-                # solver's own.
-                #
-                # The count comes from the data, not from the refinement value, so a
-                # mesh that is not square in index space (nx2 != nx1) is handled
-                # correctly instead of being assigned the wrong cell width.
-                n_c = len(np.unique(c_vals_flat))
-                tol = 1.0e-9 * max(abs(hi - lo), 1.0)
-                if c_vals_flat.min() < lo - tol or c_vals_flat.max() > hi + tol:
-                    console.print(
-                        f"[bold yellow]Warning: coordinate '{c}' spans "
-                        f"[{c_vals_flat.min():.6g}, {c_vals_flat.max():.6g}] but "
-                        f"mms.domain says [{lo:.6g}, {hi:.6g}]. Cell bounds, cell "
-                        f"averages and cell volumes will all be wrong.[/bold yellow]"
-                    )
-
+            bounds_list = []
+
+            for c in coord_names:
+
+                c_vals = res.coordinates[c]
+
+                c_vals_flat = c_vals.ravel()
+
+                if c not in config.mms.domain:
+
+                    console.print(
+
+                        f"[bold yellow]Warning: mms.domain has no entry for coordinate "
+
+                        f"'{c}'; falling back to [0, 1]. Known keys: "
+
+                        f"{sorted(config.mms.domain)}. The adapter names the coordinates, "
+
+                        f"so mms.domain must use those names.[/bold yellow]"
+
+                    )
+
+                domain_val = config.mms.domain.get(c, [0.0, 1.0])
+
+                lo, hi = float(domain_val[0]), float(domain_val[1])
+
+
+
+                # Cell faces of a uniform grid, taken from the declared domain rather
+
+                # than inferred from the cell coordinate. A finite-volume code does not
+
+                # have to report the arithmetic midpoint: Athena++ writes the VOLUME
+
+                # CENTROID, which in cylindrical r sits at m + h^2/(12 m). Building the
+
+                # bounds as x1v +/- h/2 therefore integrates the exact solution over an
+
+                # interval displaced by O(h^2) -- the same order as the discretisation
+
+                # error being measured -- and gives cell volumes that are not the
+
+                # solver's own.
+
+                #
+
+                # The count comes from the data, not from the refinement value, so a
+
+                # mesh that is not square in index space (nx2 != nx1) is handled
+
+                # correctly instead of being assigned the wrong cell width.
+
+                n_c = len(np.unique(c_vals_flat))
+
+                tol = 1.0e-9 * max(abs(hi - lo), 1.0)
+
+                if c_vals_flat.min() < lo - tol or c_vals_flat.max() > hi + tol:
+
+                    console.print(
+
+                        f"[bold yellow]Warning: coordinate '{c}' spans "
+
+                        f"[{c_vals_flat.min():.6g}, {c_vals_flat.max():.6g}] but "
+
+                        f"mms.domain says [{lo:.6g}, {hi:.6g}]. Cell bounds, cell "
+
+                        f"averages and cell volumes will all be wrong.[/bold yellow]"
+
+                    )
+
+
+
                 bounds_list.append(cell_bounds_from_domain(c_vals_flat, lo, hi))
 
             n_cells = len(bounds_list[0])
@@ -947,6 +994,38 @@ def run_study(
                     tolerance=float(effective_tol),
                 ))
 
+    # Provenance. Collected from whatever the adapter chose to report about itself:
+    # vvkit never interprets these keys, so a plugin for another solver fills the same
+    # block without vvkit learning anything about that solver.
+    solver_info: SolverInfo | None = None
+    case_costs: list[CaseCost] = []
+    for case in cases:
+        res = solver_results.get(case.case_id)
+        meta = dict(getattr(res, "metadata", {}) or {})
+        if solver_info is None and meta:
+            solver_info = SolverInfo(
+                executable=str(meta.get("executable", "")),
+                executable_sha256=str(meta.get("executable_sha256", "")),
+                source_tree=str(meta.get("source_tree", "")),
+                source_rev=str(meta.get("source_rev", "")),
+                build_state=str(meta.get("build_state", "")),
+                input_rendered=str(meta.get("input_rendered", "")),
+            )
+        case_costs.append(CaseCost(
+            case_id=case.case_id,
+            refinement_value=float(case.refinement_value),
+            wall_time_s=float(getattr(res, "wall_time", 0.0) or 0.0),
+            cycles=meta.get("cycles"),
+            zone_cycles=meta.get("zone_cycles"),
+            zone_cycles_per_sec=meta.get("zone_cycles_per_sec"),
+            from_cache=bool(meta.get("from_cache", False)),
+        ))
+
+    # The verdict has to be settled before the emitters run. It used to be assigned
+    # thirty lines further down, after the reports were already written, so every JSON
+    # on disk carried passed=false however well the study had gone, while the HTML
+    # computed a second, conservation-blind verdict of its own. Three channels, three
+    # answers, and the one a reader trusts is the one on the page.
     summary = StudyResultSummary(
         name=config.name,
         norms=norm_summaries,
@@ -956,6 +1035,11 @@ def run_study(
         environment=env_info,
         mms_diagnostics=mms_diag,
         conservation_results=conservation_summaries,
+        passed=bool(
+            all_passed and all(c.is_conserved for c in conservation_summaries)
+        ),
+        solver=solver_info,
+        case_costs=case_costs,
     )
 
     if "html" in config.report.formats:
@@ -965,34 +1049,39 @@ def run_study(
     if "junit" in config.report.formats:
         emit_junit_xml(summary, report_dir / f"{config.name}.xml")
 
-    baseline_path = Path("baselines") / f"{config.name}_baseline.json"
+    # Relative to the config, not to the process cwd: a baseline that only resolves
+    # when you happen to stand in the study directory is a baseline that silently
+    # does not exist from anywhere else.
+    baseline_path = config_path.parent / "baselines" / f"{config.name}_baseline.json"
     if baseline_path.exists():
         console.print("\n[cyan]Checking regression baseline...[/cyan]")
         try:
             with baseline_path.open("r", encoding="utf-8") as bf:
                 baseline_data = json.load(bf)
             b_summary = baseline_data.get("summary", {})
-            b_norms = {n["norm_name"]: n for n in b_summary.get("norms", [])}
+            # Keyed by (field, norm). Keying on the norm alone collapsed a system of
+            # equations onto whichever field came last, so an eight-series study
+            # compared rho's drift against vel2's baseline and said nothing was wrong.
+            b_norms = {
+                (n.get("field_name", ""), n["norm_name"]): n
+                for n in b_summary.get("norms", [])
+            }
             
             for ns in norm_summaries:
-                b_ns = b_norms.get(ns.norm_name)
+                b_ns = b_norms.get((ns.field_name, ns.norm_name))
                 if b_ns:
                     drift_p = ns.observed_order - b_ns.get("observed_order", 0.0)
                     drift_gci = ns.gci_fine - b_ns.get("gci_fine", 0.0)
-                    console.print(f"  [{ns.norm_name}] Baseline Drift: Δp = {drift_p:+.3f}, ΔGCI = {drift_gci:+.2e}")
+                    console.print(
+                        f"  {_series_label(ns)} Baseline Drift: "
+                        f"Δp = {drift_p:+.3f}, ΔGCI = {drift_gci:+.2e}"
+                    )
                 else:
-                    console.print(f"  [{ns.norm_name}] No baseline data available.")
+                    console.print(f"  {_series_label(ns)} No baseline data available.")
         except (OSError, ValueError, KeyError, TypeError) as e:
             # Deliberately NOT a bare Exception. This handler used to swallow the
             # NameError from json being unimported and report it as a failure to read
             # the file, so the drift line never appeared and nothing said why.
             console.print(f"[bold yellow]Failed to read baseline for drift report: {e}[/]")
 
-    # A conservation failure is a study failure. The check runs after the order
-    # verdict is printed, so the exit status has to account for it here or a broken
-    # budget would leave CI green.
-
-    summary.passed = bool(all_passed and not [
-        c for c in summary.conservation_results if not c.is_conserved
-    ])
     return summary

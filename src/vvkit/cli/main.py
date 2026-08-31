@@ -41,11 +41,13 @@ from vvkit.mms.emitters import emit_c_source, emit_cpp_source, emit_python_sourc
 from vvkit.norms.norms import compute_l1_norm, compute_l2_norm, compute_linf_norm
 from vvkit.norms.quadrature import cell_bounds_from_domain
 from vvkit.report.emitters import (
+    CaseCost,
     ConservationResultSummary,
     EnvironmentInfo,
     GCITableRow,
     MMSDiagnostics,
     NormResultSummary,
+    SolverInfo,
     StudyResultSummary,
     emit_html_report,
     emit_json_report,
@@ -451,7 +453,8 @@ def report(
     if summary_data.get("plot_image_path"):
         summary_data["plot_image_path"] = Path(summary_data["plot_image_path"])
 
-    for key in ("gci_table", "conservation_results", "environment", "mms_diagnostics"):
+    for key in ("gci_table", "conservation_results", "environment", "mms_diagnostics",
+                "solver", "case_costs"):
         summary_data.pop(key, None)  # rendered from the raw dicts below, not re-typed
     summary = StudyResultSummary(**{
         k: v for k, v in summary_data.items()
@@ -468,6 +471,21 @@ def report(
         summary.environment = EnvironmentInfo(**data["summary"]["environment"])
     if data["summary"].get("mms_diagnostics"):
         summary.mms_diagnostics = MMSDiagnostics(**data["summary"]["mms_diagnostics"])
+    if data["summary"].get("solver"):
+        summary.solver = SolverInfo(**data["summary"]["solver"])
+    summary.case_costs = [
+        CaseCost(**c) for c in data["summary"].get("case_costs", [])
+    ]
+
+    # A JSON written before the verdict was part of the contract has no `passed` key,
+    # and the dataclass default would render it as a red FAILED. Reconstruct it from
+    # the parts instead of inventing a verdict the study never reached.
+    if "passed" not in data["summary"]:
+        summary.passed = bool(
+            summary.norms
+            and all(n.order_passed for n in summary.norms)
+            and all(c.is_conserved for c in summary.conservation_results)
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
 

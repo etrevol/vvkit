@@ -46,6 +46,12 @@ class SolverResult:
     #: study needs to follow over time -- conserved totals, boundary fluxes, diagnostic
     #: counters -- arrives here rather than in solution_fields.
     history: dict[str, npt.NDArray[np.float64]] = field(default_factory=dict)
+    #: Whatever identifies the run to someone trying to reproduce it a year later --
+    #: which binary, built from which source, how many cycles it took. vvkit stays
+    #: solver-agnostic by never interpreting these keys; the adapter names them and the
+    #: report prints them. Without this a study records its numbers and nothing about
+    #: what produced them.
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class SolverAdapter(Protocol):

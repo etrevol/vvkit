@@ -74,7 +74,11 @@ def test_report_emitters(tmp_path: Path) -> None:
                 is_asymptotic=True,
                 convergence_state="monotonic",
             )
-        ]
+        ],
+        # The verdict is carried on the contract, not recomputed by the emitter. This
+        # test used to pass without it, which is precisely how the emitter's private
+        # second opinion went unnoticed.
+        passed=True,
     )
 
     json_path = tmp_path / "report.json"
@@ -193,3 +197,88 @@ def test_every_shipped_example_config_validates() -> None:
     assert paths, "no example configs found; run from the repository root"
     for p in paths:
         load_config(Path(p))
+
+
+def test_html_verdict_follows_the_contract(tmp_path: Path) -> None:
+    """A failed budget must not render as PASSED.
+
+    The emitter used to compute its own verdict from the order results alone, so a
+    study whose conservation check had failed showed green while the CLI that wrote it
+    exited non-zero.
+    """
+    from vvkit.report.emitters import ConservationResultSummary, NormResultSummary
+
+    summary = StudyResultSummary(
+        name="budget_broke",
+        norms=[
+            NormResultSummary(
+                norm_name="L1",
+                field_name="rho",
+                observed_order=2.0,
+                expected_order=2.0,
+                std_err=None,
+                r_squared=None,
+                order_passed=True,
+                gci_fine=1e-3,
+                asymptotic_ratio=1.0,
+                is_asymptotic=True,
+                convergence_state="monotonic",
+            )
+        ],
+        conservation_results=[
+            ConservationResultSummary(
+                quantity="mass",
+                field_name="disk_mass",
+                is_conserved=False,
+                final_imbalance=1.0,
+                departure_step=3,
+                case_id="case_64.0",
+                tolerance=1e-4,
+            )
+        ],
+        passed=False,
+    )
+
+    html_path = tmp_path / "r.html"
+    junit_path = tmp_path / "r.xml"
+    emit_html_report(summary, html_path)
+    emit_junit_xml(summary, junit_path)
+
+    assert "FAILED" in html_path.read_text(encoding="utf-8")
+    xml = junit_path.read_text(encoding="utf-8")
+    assert 'failures="1"' in xml
+    assert "not conserved" in xml
+
+
+def test_json_carries_the_verdict_it_was_given(tmp_path: Path) -> None:
+    """`passed` must survive into the JSON.
+
+    It was assigned after the emitters ran, so every JSON on disk said false however
+    well the study had gone.
+    """
+    import json as _json
+
+    from vvkit.report.emitters import NormResultSummary
+
+    summary = StudyResultSummary(
+        name="ok_study",
+        norms=[
+            NormResultSummary(
+                norm_name="L1",
+                field_name="rho",
+                observed_order=2.0,
+                expected_order=2.0,
+                std_err=None,
+                r_squared=None,
+                order_passed=True,
+                gci_fine=1e-3,
+                asymptotic_ratio=1.0,
+                is_asymptotic=True,
+                convergence_state="monotonic",
+            )
+        ],
+        passed=True,
+    )
+    out = tmp_path / "r.json"
+    emit_json_report(summary, out)
+    assert _json.loads(out.read_text(encoding="utf-8"))["summary"]["passed"] is True

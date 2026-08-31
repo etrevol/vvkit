@@ -46,6 +46,35 @@ class EnvironmentInfo:
 
 
 @dataclass
+class SolverInfo:
+    """What produced the numbers, for someone trying to reproduce them later.
+
+    The report used to echo the vvcase and stop there, which identifies the *question*
+    and says nothing about the *answer*: two binaries built from different revisions of
+    a problem generator produce different orders from the same config, and nothing in
+    the report distinguished them.
+    """
+    executable: str = ""
+    executable_sha256: str = ""
+    source_tree: str = ""
+    source_rev: str = ""
+    build_state: str = ""
+    input_rendered: str = ""
+
+
+@dataclass
+class CaseCost:
+    """What one refinement level cost to compute."""
+    case_id: str
+    refinement_value: float
+    wall_time_s: float = 0.0
+    cycles: float | None = None
+    zone_cycles: float | None = None
+    zone_cycles_per_sec: float | None = None
+    from_cache: bool = False
+
+
+@dataclass
 class MMSDiagnostics:
     """MMS-specific diagnostic information."""
     operator_str: str
@@ -104,6 +133,8 @@ class StudyResultSummary:
     environment: EnvironmentInfo | None = None
     mms_diagnostics: MMSDiagnostics | None = None
     conservation_results: list[ConservationResultSummary] = field(default_factory=list)
+    solver: SolverInfo | None = None
+    case_costs: list[CaseCost] = field(default_factory=list)
     #: The verdict. Every norm met its expected order and every budget closed. Carried
     #: on the contract so a caller does not have to re-derive it from the parts, and so
     #: the exit code and the JSON can never disagree.
@@ -152,7 +183,10 @@ def emit_html_report(summary: StudyResultSummary, output_path: Path) -> None:
                 cr.plot_image_path.read_bytes()
             ).decode("utf-8")
 
-    all_passed = all(ns.order_passed for ns in summary.norms)
+    # The verdict is the contract's. This used to recompute it from the order
+    # verdicts alone, so a study whose mass budget had failed still rendered a green
+    # PASSED while the CLI that produced it exited non-zero.
+    all_passed = summary.passed
 
     max_pairwise = max((len(ns.pairwise_orders) for ns in summary.norms), default=0)
 
@@ -192,11 +226,31 @@ def emit_junit_xml(summary: StudyResultSummary, output_path: Path) -> None:
                 err_msg += " — discretization is the likely cause"
             failure_element = f'\n            <failure message="{err_msg}"/>'
 
-        testcases += f"""\n        <testcase name="{summary.name}_{norm.norm_name}" classname="vvkit.convergence">{failure_element}\n        </testcase>"""
+        series = f"{norm.field_name}_{norm.norm_name}" if norm.field_name else norm.norm_name
+        testcases += f"""\n        <testcase name="{summary.name}_{series}" classname="vvkit.convergence">{failure_element}\n        </testcase>"""
 
+    # A budget that does not close is a failed study, so it has to be a failed test.
+    # CI reading this file used to see only the order verdicts and stay green through a
+    # broken conservation check.
+    for cons in summary.conservation_results:
+        failure_element = ""
+        if not cons.is_conserved:
+            failures += 1
+            msg = (
+                f"{cons.quantity} not conserved in {cons.case_id or 'the run'}: "
+                f"final imbalance {cons.final_imbalance:.3e} exceeds "
+                f"tolerance {cons.tolerance:.3e}"
+            )
+            if cons.departure_step is not None:
+                msg += f"; first departure at step {cons.departure_step}"
+            failure_element = f'\n            <failure message="{msg}"/>'
+        label = f"{cons.quantity}_{cons.case_id}" if cons.case_id else cons.quantity
+        testcases += f"""\n        <testcase name="{summary.name}_{label}" classname="vvkit.conservation">{failure_element}\n        </testcase>"""
+
+    total = len(summary.norms) + len(summary.conservation_results)
     xml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
-    <testsuite name="vvkit" tests="{len(summary.norms)}" failures="{failures}" errors="0">{testcases}
+    <testsuite name="vvkit" tests="{total}" failures="{failures}" errors="0">{testcases}
     </testsuite>
 </testsuites>
 """
@@ -429,7 +483,61 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     {% endif %}
 
-    {# ---- Section 9: Environment Provenance ---- #}
+    {# ---- Section 9a: What produced these numbers ---- #}
+    {% if summary.solver %}
+    <div class="card">
+        <h2>Solver Provenance</h2>
+        <table>
+            <tr><th>Item</th><th>Value</th></tr>
+            <tr><td>Executable</td><td class="mono">{{ summary.solver.executable }}</td></tr>
+            {% if summary.solver.executable_sha256 %}
+            <tr><td>Executable SHA-256</td><td class="mono">{{ summary.solver.executable_sha256 }}</td></tr>
+            {% endif %}
+            {% if summary.solver.source_tree %}
+            <tr><td>Source tree</td><td class="mono">{{ summary.solver.source_tree }}</td></tr>
+            {% endif %}
+            {% if summary.solver.source_rev %}
+            <tr><td>Source revision</td><td class="mono">{{ summary.solver.source_rev }}</td></tr>
+            {% endif %}
+        </table>
+        {% if summary.solver.build_state %}
+        <details>
+            <summary>Build state (whole tree, last configure &mdash; not per binary)</summary>
+            <pre>{{ summary.solver.build_state }}</pre>
+        </details>
+        {% endif %}
+        {% if summary.solver.input_rendered %}
+        <details>
+            <summary>Rendered solver input (finest case)</summary>
+            <pre>{{ summary.solver.input_rendered }}</pre>
+        </details>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {# ---- Section 9b: What it cost ---- #}
+    {% if summary.case_costs %}
+    <div class="card">
+        <h2>Cost per Case</h2>
+        <table>
+            <tr>
+                <th>Case</th><th>Refinement</th><th>Wall time</th>
+                <th>Cycles</th><th>Zone-cycles/s</th>
+            </tr>
+            {% for c in summary.case_costs %}
+            <tr>
+                <td class="mono">{{ c.case_id }}</td>
+                <td>{{ "%.4g"|format(c.refinement_value) }}</td>
+                <td>{% if c.from_cache %}<span class="text-warn">cached</span>{% else %}{{ "%.1f s"|format(c.wall_time_s) }}{% endif %}</td>
+                <td>{% if c.cycles is not none %}{{ "%.0f"|format(c.cycles) }}{% else %}&mdash;{% endif %}</td>
+                <td class="mono">{% if c.zone_cycles_per_sec is not none %}{{ "%.3e"|format(c.zone_cycles_per_sec) }}{% else %}&mdash;{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    {% endif %}
+
+    {# ---- Section 10: Environment Provenance ---- #}
     {% if summary.environment %}
     <div class="footer">
         <strong>vvkit</strong> {{ summary.environment.vvkit_version }} &middot;

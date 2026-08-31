@@ -98,6 +98,7 @@ report:
         self.template_path = Path(config.template) if config.template else None
 
         self.athena_source = self._expand(config.plugin_args.get("athena_source"))
+        self._identity: dict[str, str] | None = None
         self.configure_args = config.plugin_args.get("configure_args", [])
         
         if self.athena_source:
@@ -224,6 +225,11 @@ report:
 
             coords, fields = self._parse_athena_tab(final_tab)
 
+        meta: dict[str, Any] = dict(self.solver_identity())
+        meta.update(self._parse_run_stats(stdout_file))
+        if rendered is not None:
+            meta["input_rendered"] = rendered
+
         return SolverResult(
             case_id=case.case_id,
             solution_fields=fields,
@@ -233,6 +239,7 @@ report:
             stdout_path=stdout_file,
             stderr_path=stderr_file,
             history=self._parse_history(workdir),
+            metadata=meta,
         )
 
     def _parse_athena_tab(self, filepath: Path) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -325,6 +332,102 @@ report:
         ).render(case=case, refinement_value=case.refinement_value,
                  params=case.user_params)
 
+    def _shell(self, script: str, timeout: float = 60.0) -> str:
+        """Run a short shell snippet where the executable lives, and return its stdout.
+
+        Under ``use_wsl`` the binary is inside the distro, so a Windows-side stat or
+        hash of it sees nothing at all. Everything that has to look at the binary goes
+        through here so both modes give the same answer.
+        """
+        cmd = (["wsl", "-d", self.wsl_distro, "--", "bash", "-c", script]
+               if self.use_wsl else ["bash", "-c", script])
+        try:
+            out = subprocess.run(
+                cmd, capture_output=True, text=True, check=False, timeout=timeout,
+                encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.stdout if out.returncode == 0 else ""
+
+    def solver_identity(self) -> dict[str, str]:
+        """What produced the numbers, in the terms a reproduction attempt would need.
+
+        The binary's own hash, the checkout it was built from, and the configure line
+        recorded beside it. A study that reports an order of accuracy without saying
+        which executable produced it cannot be reproduced, and reproducibility is the
+        whole claim a verification report is making.
+        """
+        if self._identity is not None:
+            return self._identity
+
+        exe = str(self.executable)
+        info: dict[str, str] = {"executable": exe}
+
+        out = self._shell(
+            f"sha256sum {shlex.quote(exe)} 2>/dev/null | cut -d' ' -f1; "
+            f"stat -c '%s:%Y' {shlex.quote(exe)} 2>/dev/null"
+        )
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if len(lines) >= 1 and len(lines[0]) == 64:
+            info["executable_sha256"] = lines[0]
+        if len(lines) >= 2:
+            info["executable_size_mtime"] = lines[1]
+
+        # The source tree: whatever was named, else the checkout the binary sits in.
+        # bin/athena_foo -> the directory holding configure.py.
+        src = self.athena_source
+        if not src:
+            guess = str(Path(exe).parent.parent).replace("\\", "/")
+            if self._shell(f"test -f {shlex.quote(guess)}/configure.py && echo yes"):
+                src = guess
+        if src:
+            info["source_tree"] = str(src)
+            rev = self._shell(
+                f"git -C {shlex.quote(str(src))} rev-parse --short HEAD 2>/dev/null"
+            ).strip()
+            if rev:
+                dirty = self._shell(
+                    f"git -C {shlex.quote(str(src))} status --porcelain 2>/dev/null | head -1"
+                ).strip()
+                info["source_rev"] = rev + ("-dirty" if dirty else "")
+            state = self._shell(
+                f"cat {shlex.quote(str(src))}/.build_state 2>/dev/null"
+            ).strip()
+            if state:
+                info["build_state"] = state
+
+        self._identity = info
+        return info
+
+    @staticmethod
+    def _parse_run_stats(stdout_path: Path) -> dict[str, float]:
+        """Pull Athena++'s own end-of-run accounting out of its log.
+
+        These are the only numbers that say what a case cost, and the cost of a
+        verification ladder is what decides whether anyone will ever re-run it.
+        """
+        stats: dict[str, float] = {}
+        try:
+            text = stdout_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return stats
+        tail = text[-4000:]
+        patterns = {
+            "cycles": r"cycle=(\d+)\s*$",
+            "zone_cycles": r"zone-cycles\s*=\s*([0-9.eE+-]+)",
+            "cpu_time_s": r"cpu time used\s*=\s*([0-9.eE+-]+)",
+            "zone_cycles_per_sec": r"zone-cycles/cpu_second\s*=\s*([0-9.eE+-]+)",
+        }
+        for key, pat in patterns.items():
+            m = re.findall(pat, tail, flags=re.MULTILINE)
+            if m:
+                try:
+                    stats[key] = float(m[-1])
+                except ValueError:
+                    pass
+        return stats
+
     def fingerprint(self, case: CaseSpec) -> str:
         """Everything that decides what this case computes.
 
@@ -334,11 +437,13 @@ report:
         """
         h = hashlib.sha256()
         h.update((self.render_input(case) or "").encode("utf-8"))
-        h.update(str(self.executable).encode("utf-8"))
-        exe = Path(str(self.executable))
-        if exe.exists():
-            st = exe.stat()
-            h.update(f"{st.st_size}:{int(st.st_mtime)}".encode())
+        ident = self.solver_identity()
+        # Not Path.exists(): under use_wsl the binary is inside the distro and a
+        # Windows-side stat returns nothing, so the binary dropped out of the
+        # fingerprint entirely and a rebuilt solver kept serving cached results.
+        h.update(ident.get("executable", "").encode("utf-8"))
+        h.update(ident.get("executable_sha256", "").encode("utf-8"))
+        h.update(ident.get("executable_size_mtime", "").encode("utf-8"))
         return h.hexdigest()
 
     def read_existing(self, case: CaseSpec, workdir: Path) -> SolverResult | None:
@@ -350,6 +455,17 @@ report:
         if not tab_files:
             return None
         coords, fields = self._parse_athena_tab(tab_files[-1])
+        # A re-read costs no wall time of its own, but the run it re-reads did: the
+        # cycle counts and throughput are still in the log, and a cost table that goes
+        # blank the moment the cache is used is a cost table nobody can rely on.
+        meta: dict[str, Any] = dict(self.solver_identity())
+        meta.update(self._parse_run_stats(workdir / "stdout.log"))
+        meta["from_cache"] = True
+        rendered_path = workdir / "solver.in"
+        if rendered_path.exists():
+            meta["input_rendered"] = rendered_path.read_text(
+                encoding="utf-8", errors="replace"
+            )
         return SolverResult(
             case_id=case.case_id,
             solution_fields=fields,
@@ -359,6 +475,7 @@ report:
             stdout_path=workdir / "stdout.log",
             stderr_path=workdir / "stderr.log",
             history=self._parse_history(workdir),
+            metadata=meta,
         )
 
     def _parse_history(self, workdir: Path) -> dict[str, np.ndarray]:
