@@ -768,7 +768,45 @@ def plugin_info(
     raise typer.Exit(code=1)
 
 
+
+from vvkit.campaign import run_campaign, report_campaign
+
+campaign_app = typer.Typer(name="campaign", help="Run a set of studies and report on them")
+app.add_typer(campaign_app)
+
+@campaign_app.command("run")
+def campaign_run(
+    config: Annotated[Path, typer.Argument(help="Path to campaign.yaml")],
+    jobs: Annotated[int, typer.Option("--jobs", "-j", help="Cases to run at once within each study")] = 1,
+    force: Annotated[bool, typer.Option("--force", help="Re-run every case, ignoring the cache")] = False,
+) -> None:
+    """Run every study in a campaign and write the index."""
+    try:
+        success = run_campaign(config, jobs=jobs, force=force, console=console)
+        if not success:
+            raise typer.Exit(code=1)
+    except RuntimeError as e:
+        console.print(f"[bold red]{escape(str(e))}[/]")
+        raise typer.Exit(code=1)
+
+@campaign_app.command("report")
+def campaign_report(
+    config: Annotated[Path, typer.Argument(help="Path to campaign.yaml")],
+) -> None:
+    """Rebuild a campaign index from existing study JSONs."""
+    try:
+        success = report_campaign(config)
+        # Note: the prompt says `vv campaign run` exits non-zero if any study failed.
+        # It does not explicitly specify if report exits non-zero, but typically it should not or it should if we want to be consistent. 
+        # But wait, let's look at the acceptance criteria: 
+        # - `vv campaign run` returns exit code 1 when any study's `passed` is false
+        # We'll just leave report returning 0, or just returning based on success. Actually, let's just not exit(1) for report unless it's a runtime error.
+    except RuntimeError as e:
+        console.print(f"[bold red]{escape(str(e))}[/]")
+        raise typer.Exit(code=1)
+
 def main() -> None:
+
     app()
 
 
