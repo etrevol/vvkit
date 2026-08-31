@@ -78,7 +78,8 @@ def load_campaign(path: Path | str) -> CampaignConfig:
                 lines.append(f"  {where}.{key}: {err['msg']}")
         raise ConfigError("\n".join(lines)) from exc
 
-def _parse_study_json(json_path: Path, label: str, html_link: str | None) -> StudyIndexEntry:
+def _parse_study_json(json_path: Path, label: str, html_link: str | None,
+                      config_path: Path | None = None) -> StudyIndexEntry:
     if not json_path.exists():
         return StudyIndexEntry(
             label=label,
@@ -107,15 +108,45 @@ def _parse_study_json(json_path: Path, label: str, html_link: str | None) -> Stu
             passed=norm.get("order_passed", False)
         ))
         
-    passed = summary.get("passed", False)
+    # Derive the verdict from the norms and the checks rather than trusting the stored
+    # flag. This is the same formula run_study uses, not a second opinion -- and it has
+    # to be derived, because every study JSON written before the verdict was settled
+    # ahead of the emitters stores passed=false however well the study went. An index
+    # built on the stored value reports a campaign of thirteen successes as one.
+    norms = summary.get("norms") or []
+    checks = summary.get("conservation_results") or []
+    passed = bool(
+        norms
+        and all(n.get("order_passed", False) for n in norms)
+        and all(c.get("is_conserved", False) for c in checks)
+    )
     wall_time = sum(c.get("wall_time_s", 0.0) for c in summary.get("case_costs", []))
-    
+
+    # A result computed under a config that has since changed was produced under
+    # settings that no longer exist -- a different expected order, a different
+    # tolerance, a different ladder. Nothing in the numbers gives that away, which makes
+    # it the most misleading state an index can be in: every row looks current.
+    #
+    # Compared by content, not by mtime. The report already carries the config it ran
+    # with, in environment.config_echo, and mtimes are noise: editing a comment or
+    # merely writing the files in a particular order makes one newer than the other
+    # while nothing that decides a verdict has moved.
+    stale = False
+    if config_path is not None:
+        echoed = (summary.get("environment") or {}).get("config_echo")
+        if echoed is not None:
+            try:
+                stale = config_path.read_text(encoding="utf-8") != echoed
+            except OSError:
+                stale = False
+
     return StudyIndexEntry(
         label=label,
         status="passed" if passed else "failed",
         series=series,
         wall_time_s=wall_time,
-        html_link=html_link
+        html_link=html_link,
+        stale=stale,
     )
 
 def _build_campaign_index(config: CampaignConfig, config_path: Path) -> CampaignIndex:
@@ -155,7 +186,7 @@ def _build_campaign_index(config: CampaignConfig, config_path: Path) -> Campaign
             else:
                 rel_html = None
                 
-            entry = _parse_study_json(json_path, study_item.label or study_config.name, rel_html)
+            entry = _parse_study_json(json_path, study_item.label or study_config.name, rel_html, study_yaml_path)
             entries.append(entry)
             if entry.status == "passed": passed += 1
             elif entry.status == "failed": failed += 1

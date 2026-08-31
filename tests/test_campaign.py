@@ -150,3 +150,35 @@ report: {formats: [json], output_dir: reports}
     success = run_campaign(camp_yaml, jobs=1, force=False)
     assert not success
 
+
+
+def test_index_flags_a_result_whose_config_has_changed(tmp_path: Path):
+    """A result computed under a config that has since been edited must say so.
+
+    Compared by content, not mtime: writing the two files in a particular order, or
+    editing a comment, makes one newer than the other while nothing that decides a
+    verdict has moved.
+    """
+    from vvkit.campaign import _parse_study_json
+
+    cfg = tmp_path / "study.yaml"
+    cfg.write_text("name: s\nexpected_order: 2.0\n", encoding="utf-8")
+    js = tmp_path / "s.json"
+
+    def write(echo: str) -> None:
+        js.write_text(json.dumps({"schema_version": 1, "summary": {
+            "name": "s",
+            "norms": [{"field_name": "rho", "norm_name": "L1",
+                       "observed_order": 2.0, "expected_order": 2.0,
+                       "order_passed": True}],
+            "conservation_results": [],
+            "environment": {"config_echo": echo},
+        }}), encoding="utf-8")
+
+    write(cfg.read_text(encoding="utf-8"))
+    assert _parse_study_json(js, "s", None, cfg).stale is False
+
+    cfg.write_text("name: s\nexpected_order: 4.0\n", encoding="utf-8")
+    entry = _parse_study_json(js, "s", None, cfg)
+    assert entry.stale is True
+    assert entry.status == "passed"  # staleness is a warning, not a verdict

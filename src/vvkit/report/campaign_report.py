@@ -19,6 +19,10 @@ class StudyIndexEntry:
     series: list[SeriesSummary] = field(default_factory=list)
     wall_time_s: float = 0.0
     html_link: str | None = None
+    #: The study's config has been edited since its result was written, so the numbers
+    #: below were produced under a configuration that no longer exists. Silently the
+    #: most misleading state an index can be in: everything looks current.
+    stale: bool = False
 
 @dataclass
 class CampaignIndex:
@@ -55,6 +59,7 @@ CAMPAIGN_HTML_TEMPLATE = """<!DOCTYPE html>
         .badge-pass { background: #14532d; color: #4ade80; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 0.9em; }
         .badge-fail { background: #7f1d1d; color: #f87171; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 0.9em; }
         .badge-error { background: #7f1d1d; color: #fca5a5; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 0.9em; }
+        .badge-stale { background: #451a03; color: #f59e0b; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 0.75em; }
         table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 0.9em; }
         th, td { padding: 10px 12px; border-bottom: 1px solid #334155; text-align: left; }
         th { color: #94a3b8; font-weight: 600; background: #0f172a; }
@@ -102,6 +107,9 @@ CAMPAIGN_HTML_TEMPLATE = """<!DOCTYPE html>
                     <span class="badge-fail">FAILED</span>
                     {% else %}
                     <span class="badge-error">ERROR</span>
+                    {% endif %}
+                    {% if study.stale %}
+                    <br><span class="badge-stale" title="The study config has been edited since this result was written, so these numbers were produced under settings that no longer exist.">STALE</span>
                     {% endif %}
                 </td>
                 <td>
