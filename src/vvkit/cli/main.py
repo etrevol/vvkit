@@ -150,6 +150,21 @@ def _print_plan(plan: Any, config_path: Path) -> None:
         console.print("\n[green]  no warnings[/green]")
 
 
+def _check_profile(value: str) -> str:
+    """Validate a --profile override here rather than at render time.
+
+    A typo that only surfaces once the study has finished running costs the whole
+    sweep, which for the expensive ladders is hours.
+    """
+    allowed = ("working", "thesis", "oss", "ci")
+    if value not in allowed:
+        console.print(
+            f"[bold red]--profile '{value}' is not one of {', '.join(allowed)}.[/]"
+        )
+        raise typer.Exit(code=2)
+    return value
+
+
 def _load(path: Path) -> Any:
     """Load a config, reporting a bad one as a diagnosis rather than a traceback."""
     try:
@@ -231,6 +246,7 @@ def run(
     force: Annotated[bool, typer.Option("--force", help="Re-run every case, ignoring the cache")] = False,
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Echo the solver's own output")] = False,
     only: Annotated[str | None, typer.Option("--only", help="Re-run only these refinement values, e.g. 256,512")] = None,
+    profile: Annotated[str | None, typer.Option("--profile", help="Report audience: working, thesis, oss, ci")] = None,
 ) -> None:
     """Run a verification study from a configuration file."""
     config_path = _resolve_config(config, config_path)
@@ -238,6 +254,8 @@ def run(
 
     out.print(f"[cyan]Loading configuration from {config_path}...[/cyan]")
     config = _load(config_path)
+    if profile is not None:
+        config.report.profile = _check_profile(profile)
 
     if dry_run:
         _print_plan(plan_study(config, config_path, workdir_base), config_path)
@@ -436,8 +454,15 @@ def generate_mms(
 def report(
     json_path: Annotated[Path, typer.Argument(help="Path to saved study JSON result")],
     output_dir: Annotated[Path, typer.Option(help="Directory to output reports")] = Path("reports"),
+    profile: Annotated[str, typer.Option("--profile", help="Report audience: working, thesis, oss, ci")] = "working",
 ) -> None:
-    """Regenerate reports from a saved JSON contract."""
+    """Regenerate reports from a saved JSON contract.
+
+    The contract is the study; the profile is only how it is presented. Re-rendering
+    the same JSON under a different profile is how one run serves a supervisor and a
+    working session without being run twice.
+    """
+    profile = _check_profile(profile)
     import json
     if not json_path.exists():
         console.print(f"[bold red]Error:[/] JSON file {json_path} not found.")
@@ -477,15 +502,25 @@ def report(
         CaseCost(**c) for c in data["summary"].get("case_costs", [])
     ]
 
-    # A JSON written before the verdict was part of the contract has no `passed` key,
-    # and the dataclass default would render it as a red FAILED. Reconstruct it from
-    # the parts instead of inventing a verdict the study never reached.
-    if "passed" not in data["summary"]:
-        summary.passed = bool(
-            summary.norms
-            and all(n.order_passed for n in summary.norms)
-            and all(c.is_conserved for c in summary.conservation_results)
+    # Recompute the verdict from the parts. This is not a second opinion: it is the
+    # same formula `run_study` uses on the same data. It has to be recomputed because
+    # every JSON written before the verdict was settled ahead of the emitters carries
+    # `passed: false` regardless of what the study measured, and re-rendering one of
+    # those would faithfully reproduce a lie. Where the stored value disagrees, say so
+    # rather than swapping it silently.
+    recomputed = bool(
+        summary.norms
+        and all(n.order_passed for n in summary.norms)
+        and all(c.is_conserved for c in summary.conservation_results)
+    )
+    stored = data["summary"].get("passed")
+    if stored is not None and bool(stored) != recomputed:
+        console.print(
+            f"[bold yellow]{json_path.name} stores passed={stored}, but its own norms "
+            f"and checks say {recomputed}. Using {recomputed}. A JSON written before "
+            f"the verdict was settled ahead of the emitters always stores false.[/]"
         )
+    summary.passed = recomputed
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -512,7 +547,7 @@ def report(
         )
         summary.plot_image_path = plot_path
 
-    emit_html_report(summary, output_dir / f"{summary.name}.html")
+    emit_html_report(summary, output_dir / f"{summary.name}.html", profile=profile)
     emit_junit_xml(summary, output_dir / f"{summary.name}.xml")
     # The JSON was previously the one format `report` would not re-emit, so
     # "regenerate reports" left the machine-readable artefact behind.

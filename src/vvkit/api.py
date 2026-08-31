@@ -759,6 +759,20 @@ def run_study(
 
                 passed = bool(abs(fit.order - config.study.expected_order) <= config.study.order_tolerance)
                 asymp_val = float(gci.asymptotic_ratio) if gci.asymptotic_ratio is not None else None
+
+                # Richardson: the value the functional is converging to, which is what
+                # the GCI is a band around. Reporting the band without it leaves the
+                # reader with an uncertainty on a number nobody stated.
+                f_fine: float | None = None
+                f_ext: float | None = None
+                if len(sols_fit) >= 2 and not gci_unavailable:
+                    f_fine = float(sols_fit[-1])
+                    r21 = grids_fit[-1] / grids_fit[-2]
+                    denom = r21 ** fit.order - 1.0
+                    if abs(denom) > 1e-12 and np.isfinite(denom):
+                        f_ext = float(f_fine + (f_fine - sols_fit[-2]) / denom)
+                        if not np.isfinite(f_ext):
+                            f_ext = None
         
                 norm_summaries.append(NormResultSummary(
                     norm_name=norm_name,
@@ -774,6 +788,8 @@ def run_study(
                     convergence_state=str(gci.convergence_state.value),
                     pairwise_orders=pairwise_orders,
                     errors_per_grid=[float(e) for e in errors_by_series[(f_name, norm_name)]],
+                    functional_fine=f_fine,
+                    extrapolated_value=f_ext,
                 ))
         
                 expected = config.study.expected_order
@@ -1043,7 +1059,10 @@ def run_study(
     )
 
     if "html" in config.report.formats:
-        emit_html_report(summary, report_dir / f"{config.name}.html")
+        emit_html_report(
+            summary, report_dir / f"{config.name}.html",
+            profile=config.report.profile,
+        )
     if "json" in config.report.formats:
         emit_json_report(summary, report_dir / f"{config.name}.json")
     if "junit" in config.report.formats:

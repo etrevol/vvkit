@@ -119,6 +119,17 @@ class ChecksConfig(StrictModel):
 class ReportConfig(StrictModel):
     formats: list[str] = Field(default_factory=lambda: ["html", "json", "junit"])
     output_dir: str = "reports"
+    #: Who the HTML is being written for. The same study answers to several audiences
+    #: and they do not want the same page: a supervisor wants something that survives
+    #: being printed, CI wants the machine formats and a stub, and the person running
+    #: the sweep wants every diagnostic open by default. One study, one run, different
+    #: renderings -- not four forks of the report.
+    #:
+    #:   working  dense, dark, every diagnostic expanded (the default)
+    #:   thesis   light and print-safe, prose interpretation, citations
+    #:   oss      self-explanatory: every metric says what it means
+    #:   ci       minimal HTML; JSON and JUnit carry the weight
+    profile: Literal["working", "thesis", "oss", "ci"] = "working"
 
 
 class VVCaseConfig(StrictModel):

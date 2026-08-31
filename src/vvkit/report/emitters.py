@@ -120,6 +120,11 @@ class NormResultSummary:
     #: Why this norm could not be analysed, if it could not be. A norm that fails
     #: diagnostics is reported as failed, never silently omitted from the study.
     analysis_error: str | None = None
+    #: The system response quantity on the finest grid, and its Richardson limit as
+    #: h -> 0. ASME V&V 20 asks for the extrapolated value beside the measured one;
+    #: without it the GCI is a band around a number the report never states.
+    functional_fine: float | None = None
+    extrapolated_value: float | None = None
 
 
 @dataclass
@@ -162,7 +167,11 @@ def emit_json_report(summary: StudyResultSummary, output_path: Path) -> None:
     output_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def emit_html_report(summary: StudyResultSummary, output_path: Path) -> None:
+def emit_html_report(
+    summary: StudyResultSummary,
+    output_path: Path,
+    profile: str = "working",
+) -> None:
     """Emit self-contained offline HTML report with embedded plots.
 
     The report includes: metrics dashboard, pairwise order table, error table,
@@ -191,12 +200,19 @@ def emit_html_report(summary: StudyResultSummary, output_path: Path) -> None:
     max_pairwise = max((len(ns.pairwise_orders) for ns in summary.norms), default=0)
 
     html_template = _HTML_TEMPLATE
+    # One field is the common case and a Field column would be dead weight there; a
+    # system of equations is the case where its absence made the report unreadable,
+    # since eight rows all labelled L1/L2 name no variable at all.
+    multi_field = len({ns.field_name for ns in summary.norms if ns.field_name}) > 1
+
     rendered = jinja2.Template(html_template).render(
         summary=summary,
         plot_b64=plot_b64,
         cons_plots_b64=cons_plots_b64,
         all_passed=all_passed,
         max_pairwise=max_pairwise,
+        profile=profile,
+        multi_field=multi_field,
     )
     output_path.write_text(rendered, encoding="utf-8")
 
@@ -304,6 +320,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <h2>Convergence Metrics</h2>
         <table>
             <tr>
+                {% if multi_field %}<th>Field</th>{% endif %}
                 <th>Norm</th>
                 <th>Observed p</th>
                 <th>Expected p</th>
@@ -316,6 +333,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             </tr>
             {% for norm in summary.norms %}
             <tr>
+                {% if multi_field %}<td><strong>{{ norm.field_name or "&mdash;" }}</strong></td>{% endif %}
                 <td><strong>{{ norm.norm_name }}</strong></td>
                 <td>{{ "%.4f"|format(norm.observed_order) }}</td>
                 <td>{{ "%.1f"|format(norm.expected_order) }}</td>
@@ -328,7 +346,39 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             </tr>
             {% endfor %}
         </table>
+        {% for norm in summary.norms if norm.analysis_error %}
+        <div class="alert-critical">
+            <strong>Not analysable ({{ norm.field_name }}{% if norm.field_name %}/{% endif %}{{ norm.norm_name }}):</strong>
+            {{ norm.analysis_error }}
+        </div>
+        {% endfor %}
     </div>
+
+    {# ---- Section 1b: Richardson extrapolation ---- #}
+    {% set extrapolated = summary.norms | selectattr("extrapolated_value", "ne", None) | list %}
+    {% if extrapolated %}
+    <div class="card">
+        <h2>Richardson Extrapolation</h2>
+        <p style="color:#64748b;">The system response quantity is the volume-weighted mean
+        of the field. GCI is a band around the h &rarr; 0 estimate below, so a report that
+        quotes the band without the value it brackets is quoting half an answer.</p>
+        <table>
+            <tr>
+                <th>Field</th><th>Norm</th>
+                <th>f (finest grid)</th><th>f (h &rarr; 0)</th><th>Relative shift</th>
+            </tr>
+            {% for norm in extrapolated %}
+            <tr>
+                <td><strong>{{ norm.field_name or "&mdash;" }}</strong></td>
+                <td>{{ norm.norm_name }}</td>
+                <td class="mono">{% if norm.functional_fine is not none %}{{ "%.8e"|format(norm.functional_fine) }}{% else %}&mdash;{% endif %}</td>
+                <td class="mono">{{ "%.8e"|format(norm.extrapolated_value) }}</td>
+                <td class="mono">{% if norm.functional_fine %}{{ "%.3e"|format((norm.extrapolated_value - norm.functional_fine) / norm.functional_fine) }}{% else %}&mdash;{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    {% endif %}
 
     {# ---- Section 2: Pairwise Order Detail ---- #}
     {% if max_pairwise > 0 %}
@@ -338,7 +388,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <table>
             <tr>
                 <th>Grid Pair</th>
-                {% for norm in summary.norms %}<th>{{ norm.norm_name }}</th>{% endfor %}
+                {% for norm in summary.norms %}<th>{{ norm.field_name }}{% if norm.field_name %}/{% endif %}{{ norm.norm_name }}</th>{% endfor %}
             </tr>
             {% for i in range(max_pairwise) %}
             <tr>
@@ -365,17 +415,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <table>
             <tr>
                 <th>Grid Size (h)</th>
-                {% for norm in summary.norms %}<th>{{ norm.norm_name }}</th>{% endfor %}
+                {% for norm in summary.norms %}<th>{{ norm.field_name }}{% if norm.field_name %}/{% endif %}{{ norm.norm_name }}</th>{% endfor %}
             </tr>
             {% for i in range(summary.grid_sizes|length) %}
             <tr>
                 <td class="mono">{{ "%.4e"|format(summary.grid_sizes[i]) }}</td>
                 {% for norm in summary.norms %}
-                <td class="mono">{% if i < norm.errors_per_grid|length %}{{ "%.4e"|format(norm.errors_per_grid[i]) }}{% else %}&mdash;{% endif %}</td>
+                <td class="mono">{% if i < norm.errors_per_grid|length %}{{ "%.4e"|format(norm.errors_per_grid[i]) }}{% if i > 0 and norm.errors_per_grid[i] %}<br><span style="color:#64748b;font-size:0.85em;">&times;{{ "%.2f"|format(norm.errors_per_grid[i-1] / norm.errors_per_grid[i]) }}</span>{% endif %}{% else %}&mdash;{% endif %}</td>
                 {% endfor %}
             </tr>
             {% endfor %}
         </table>
+        <p style="color:#64748b;">The small figure under each error is the convergence
+        factor against the grid above it: how many times the error fell for one halving
+        of h. Second order means 4, and reading that off the column is faster than
+        checking whether a fitted exponent is believable.</p>
     </div>
     {% endif %}
 
@@ -461,13 +515,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     <div class="card">
         <h2>Conservation Checks</h2>
         <table>
-            <tr><th>Quantity</th><th>Field</th><th>Conserved</th><th>Final Imbalance</th><th>Departure Step</th></tr>
+            <tr><th>Quantity</th><th>Field</th><th>Case</th><th>Conserved</th><th>Final Imbalance</th><th>Tolerance</th><th>Departure Step</th></tr>
             {% for cr in summary.conservation_results %}
             <tr>
                 <td><strong>{{ cr.quantity }}</strong></td>
                 <td>{{ cr.field_name }}</td>
+                <td class="mono">{{ cr.case_id or "&mdash;" }}</td>
                 <td>{% if cr.is_conserved %}<span class="text-ok">Yes</span>{% else %}<span class="text-err">No</span>{% endif %}</td>
                 <td class="mono">{{ "%.3e"|format(cr.final_imbalance) }}</td>
+                <td class="mono">{{ "%.3e"|format(cr.tolerance) }}</td>
                 <td>{% if cr.departure_step is not none %}{{ cr.departure_step }}{% else %}&mdash;{% endif %}</td>
             </tr>
             {% endfor %}
