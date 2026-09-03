@@ -89,6 +89,7 @@ class StudyConfig(StrictModel):
     reduce_over: list[str] = Field(default_factory=list)
     expected_order: float = 2.0
     order_tolerance: float = 0.2
+    tolerance_mode: Literal["symmetric", "min_order"] = "symmetric"
 
 
 class ConservationCheckConfig(StrictModel):

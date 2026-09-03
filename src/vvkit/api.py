@@ -233,6 +233,11 @@ def _series_label(ns: Any) -> str:
     """
     return f"{ns.field_name}/{ns.norm_name}" if ns.field_name else str(ns.norm_name)
 
+def _order_passes(observed: float, expected: float, tolerance: float, mode: str) -> bool:
+    if mode == "min_order":
+        return bool(observed >= expected - tolerance)
+    return bool(abs(observed - expected) <= tolerance)
+
 
 def run_study(
     config: VVCaseConfig,
@@ -757,7 +762,7 @@ def run_study(
                             convergence_state=str(gci_k.convergence_state.value),
                         ))
 
-                passed = bool(abs(fit.order - config.study.expected_order) <= config.study.order_tolerance)
+                passed = _order_passes(fit.order, config.study.expected_order, config.study.order_tolerance, config.study.tolerance_mode)
                 asymp_val = float(gci.asymptotic_ratio) if gci.asymptotic_ratio is not None else None
 
                 # Richardson: the value the functional is converging to, which is what
