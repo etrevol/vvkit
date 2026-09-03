@@ -89,6 +89,11 @@ class StudyConfig(StrictModel):
     reduce_over: list[str] = Field(default_factory=list)
     expected_order: float = 2.0
     order_tolerance: float = 0.2
+    #: How `order_tolerance` is read. `symmetric` (the default, and what every config
+    #: written before this field existed gets) fails an order that overshoots the
+    #: expectation as readily as one that undershoots. `min_order` treats the
+    #: expectation as a floor, so a scheme converging faster than promised passes.
+    #: Not the default on purpose: overshoot is sometimes the interesting signal.
     tolerance_mode: Literal["symmetric", "min_order"] = "symmetric"
 
 

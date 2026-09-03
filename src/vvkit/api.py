@@ -234,6 +234,18 @@ def _series_label(ns: Any) -> str:
     return f"{ns.field_name}/{ns.norm_name}" if ns.field_name else str(ns.norm_name)
 
 def _order_passes(observed: float, expected: float, tolerance: float, mode: str) -> bool:
+    """Whether a measured order of accuracy counts as meeting its expectation.
+
+    `symmetric` is the historical reading and stays the default: the order has to land
+    inside a band around what was expected, and an order well ABOVE the expectation
+    fails. That is the right check when overshoot means something has gone wrong -- a
+    scheme documented as first order behaving like second is worth stopping for.
+
+    `min_order` treats the expectation as a floor. On a smooth manufactured solution an
+    order of 2.5 where 2.0 was expected is ordinary and desirable, and failing it says
+    nothing except that the band was drawn too tight. This has already cost a real
+    study: M5 sat red at 2.466 against a 0.6 tolerance for exactly this reason.
+    """
     if mode == "min_order":
         return bool(observed >= expected - tolerance)
     return bool(abs(observed - expected) <= tolerance)
