@@ -15,3 +15,4 @@ mms_source.*
 # stay tracked. Two rules here used to try to ignore it and workdir/, but they had been
 # written as UTF-16 inside a UTF-8 file, so git read them as mojibake and neither ever
 # took effect.
+.coverage
