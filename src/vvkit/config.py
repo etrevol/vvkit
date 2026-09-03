@@ -56,6 +56,14 @@ class MMSConfig(StrictModel):
     operator: str | dict[str, str]
     solution: str | dict[str, str]
     symbols: dict[str, float] = Field(default_factory=dict)
+    #: Solution component names the positivity check should skip. Default (empty) checks
+    #: every component, unchanged from before this field existed. A system of equations
+    #: routinely has signed components -- a velocity, a momentum flux -- and checking
+    #: them for positivity produces a warning that is wrong every time it fires, which is
+    #: the same as no warning at all: nobody keeps reading a check they've learned to
+    #: ignore. Naming the signed ones here keeps the check meaningful for the ones that
+    #: actually need to stay positive, like a density or a pressure.
+    positivity_exclude: list[str] = Field(default_factory=list)
     domain: dict[str, list[float]] = Field(default_factory=dict)
 
 

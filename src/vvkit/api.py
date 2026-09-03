@@ -874,8 +874,12 @@ def run_study(
             all_syms.append(prob.time_var)
         domain_bounds = {str(s): tuple(config.mms.domain[str(s)]) for s in all_syms if str(s) in config.mms.domain}
 
+        excluded = set(config.mms.positivity_exclude)
         if isinstance(prob_or_dict, dict):
-            is_pos = all(check_domain_positivity(p.manufactured_sol, symbols=all_syms, domain=domain_bounds) for p in prob_or_dict.values())
+            is_pos = all(
+                check_domain_positivity(p.manufactured_sol, symbols=all_syms, domain=domain_bounds)
+                for name, p in prob_or_dict.items() if name not in excluded
+            )
         else:
             is_pos = check_domain_positivity(prob.manufactured_sol, symbols=all_syms, domain=domain_bounds)
 

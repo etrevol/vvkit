@@ -388,8 +388,12 @@ def generate_mms(
             if str(s) in config.mms.domain:
                 domain_bounds[str(s)] = tuple(config.mms.domain[str(s)])
                 
+        excluded = set(config.mms.positivity_exclude)
         if isinstance(prob_or_dict, dict):
-            is_positive = all(check_domain_positivity(p.manufactured_sol, symbols=all_syms, domain=domain_bounds) for p in prob_or_dict.values())
+            is_positive = all(
+                check_domain_positivity(p.manufactured_sol, symbols=all_syms, domain=domain_bounds)
+                for name, p in prob_or_dict.items() if name not in excluded
+            )
             op_expr = {k: p.source_term for k, p in prob_or_dict.items()}
         else:
             is_positive = check_domain_positivity(
