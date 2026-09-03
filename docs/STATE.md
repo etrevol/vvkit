@@ -22,6 +22,8 @@ it; re-run them rather than trusting the file.
 - [x] **Field campaign** — driven against Athena++ on a 2D Papaloizou–Pringle torus.
       Eighteen defects found and fixed, six of which produced a wrong number silently
       rather than failing. The CLI was reworked around what that campaign made painful.
+- [x] **Campaigns & Profiles** — `vv campaign` aggregates studies and derives staleness. Report profiles (`working`, `thesis`, `oss`, `ci`) render the same result for different targets, with solver provenance recorded.
+- [x] **Solver Safety & Flexibility** — Athena++ build guard prevents dirty-tree builds. Tolerance modes (`symmetric`, `min_order`) and `mms.positivity_exclude` allow robust checks on real schemes.
 
 ## Tests and coverage
 
@@ -29,7 +31,7 @@ it; re-run them rather than trusting the file.
 uv run pytest -q --cov=vvkit --cov-report=term
 ```
 
-**54 tests, all passing. Overall line coverage 53%.**
+**89 tests, all passing. Overall line coverage 70%.**
 
 The previous version of this file claimed "all 30 tests passing" and "95% coverage,
 meets quality bar >= 90%". Neither was true when it was written: the suite was 29 of 30
@@ -42,20 +44,14 @@ Coverage is uneven, and the shape of it is the useful part:
 |---|---|---|
 | `convergence/` (order, GCI, diagnostics) | 97–98% | the mathematics, unit-tested directly |
 | `checks/conservation.py` | 94% | likewise |
-| `norms/` | 84–89% | likewise |
-| `mms/dsl.py` | 82% | symbolic derivation |
-| `plugins/athena.py` | 47% | needs a solver; the untested half is build and subprocess handling |
+| `norms/` | 87–100% | likewise |
+| `mms/dsl.py` | 88% | symbolic derivation |
+| `plugins/athena.py` | 62% | needs a solver; the untested half is build and subprocess handling |
 | `cli/main.py` | 26% | presentation over `api` |
-| `api.py` | 25% | the study pipeline: exercised end to end against Athena++, not by unit tests |
-| `report/plots.py` | 9% | figure generation, checked by eye |
+| `api.py` | 67% | the study pipeline: exercised end to end against Athena++ and mock solvers |
+| `report/plots.py` | 94% | figure generation |
 
-**The 90% quality bar in `PROJECT_SPEC.md` §6 is not met and is not close.** The numbers
-that decide a verdict are well covered; the machinery that runs a solver and draws a
-figure is not, because covering it means either a solver in CI or mocks elaborate enough
-to test themselves. Both are real options; neither has been done.
-
-The gap that would matter most to close is `api.py`. It is the pipeline every verdict
-passes through, and it is currently proved only by running real studies by hand.
+**The 90% quality bar in `PROJECT_SPEC.md` §6 is not met.** While coverage has improved (70% overall, with `api.py` jumping to 67% and `report/plots.py` to 94% due to new end-to-end tests), `cli/main.py` remains thinly covered and `plugins/athena.py` is largely untested in CI.
 
 ## Known gaps
 
@@ -66,3 +62,13 @@ passes through, and it is currently proved only by running real studies by hand.
 - The shipped Athena++ examples other than `scalar_diff_cyl_2d` have not been re-measured
   since the analysis was corrected; their older figures were removed from the wiki rather
   than carried forward. See the wiki's Athena++ Plugin page.
+- `cli/main.py` remains thinly covered (presentation over `api`).
+- Caching is implemented by the Athena++ plugin only; `CommandAdapter` implements
+  neither `fingerprint` nor `read_existing`, so caching silently does nothing for any
+  study driven by a plain command.
+- `parse_mms_problem` keys its returned problems by the operator's names and looks the
+  manufactured solution up by the solution's names, defaulting to the constant 0 on a
+  miss — harmless for code generation, which resolves function calls by name, but it
+  means `MMSProblem.manufactured_sol` is meaningless for any system whose two name sets
+  differ. The positivity check no longer depends on it; nothing else does either.
+- There is no CI.

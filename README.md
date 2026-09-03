@@ -27,12 +27,13 @@ For detailed installation instructions, architectural overview, mathematical the
 
 ## Key Features
 
-- **Symbolic MMS Engine**: Automatic derivation of non-trivial source terms $S = L(u_m)$, boundary data, and initial conditions from SymPy PDE operator definitions.
+- **Symbolic MMS Engine**: Automatic derivation of non-trivial source terms $S = L(u_m)$, boundary data, and initial conditions from SymPy PDE operator definitions. Supports **positivity exclusions** (`mms.positivity_exclude`) so legitimately signed components do not fail robust checks.
 - **Multi-Language Code Emitters**: Automatic code emission of manufactured source terms to **Python**, **C**, and **C++** with mathematical standard library compatibility.
 - **Rigorous Order of Accuracy**:
   - Pairwise order and log-log **Least-Squares fit** with standard error and $R^2$.
   - **Roache transcendental root-finding** for non-constant grid refinement ratios $r = h_i / h_j$.
   - **Gauss-Legendre cell-averaging** ($\geq$ 4th-order quadrature) to prevent $O(h^2)$ capping on Finite Volume solvers.
+  - **Tolerance modes** (`symmetric` or `min_order`) so a scheme converging faster than expected is not failed.
 - **ASME V&V 20 Compliance**:
   - Grid Convergence Index ($\text{GCI}_{\text{fine}}$) with automatic safety factor selection ($F_s = 1.25$ vs $F_s = 3.0$).
   - Asymptotic range indicator ($R$) and convergence state classification ($R_c$: Monotonic, Oscillatory, Divergent).
@@ -43,6 +44,7 @@ For detailed installation instructions, architectural overview, mathematical the
   - Built-in readers for **NumPy (`.npz`)**, **HDF5 (`.h5`)**, **CSV**, **Text**, and custom callables via entry points.
 - **Athena++ Dedicated Plugin**:
   - Seamless, zero-configuration bridging between Windows and WSL for native compilation and execution.
+  - **Build guard** refuses to compile in a dirty source tree or with a mismatched build state unless explicitly allowed.
   - Automatic `pathlib`-based output discovery and intelligent column mapping for Athena++ `.tab` dumps.
   - `.hst` history parsing, so a study can follow a quantity over time rather than only at the end.
   - Stale output cleared before each run, because Athena++ appends to its history and numbers dumps in sequence — a reused directory otherwise mixes two runs with nothing to show for it.
@@ -54,7 +56,8 @@ For detailed installation instructions, architectural overview, mathematical the
 - **`vv dry-run`**: check a configuration and see the cases, fields and report destinations it resolves to, without constructing an adapter — which for the Athena++ plugin means compiling the solver.
 - **Python API**: `vvkit.api.run_study(config) -> StudyResultSummary` returns the result instead of printing it, so a study can be driven from a notebook or another tool.
 - **Strict configuration**: an unknown key is an error that names the closest valid one, not something silently discarded.
-- **CI-Ready Reporting**: Offline-capable HTML reports, machine-readable JSON contracts (`schema_version: 1`), and JUnit XML for continuous integration pipelines.
+- **CI-Ready Reporting**: Offline-capable HTML reports, machine-readable JSON contracts (`schema_version: 1`), and JUnit XML for continuous integration pipelines. Render HTML to `working`, `thesis`, `oss`, or `ci` profiles. **Solver provenance** (executable SHA-256, git revision, configure line, and per-case cost table) is embedded in every report.
+- **Campaigns**: `vv campaign run` and `report` over a listing of studies to produce a unified index and verdict matrix, deriving verdicts dynamically and detecting stale runs automatically.
 - **Pytest Integration**: `@pytest.mark.convergence(case="...")` collects a study as a test, failing it with the norms that missed their order and any budget that did not close. Opt-in via `--vvkit-run`, since a study invokes a solver.
 
 ---
@@ -75,9 +78,12 @@ uv sync
 
 # Run the full internal Python demonstration suite
 uv run python examples/demo/run_pitch.py --auto
+
+# Or run multiple studies via a campaign matrix
+uv run vv campaign run my_campaign.yaml
 ```
 
-The reports will be written to `examples/demo/workdir_{case_name}/reports/`. Open the `.html` files in any web browser to view the interactive Plotly convergence plots and diagnostic metrics!
+The reports will be written to `examples/demo/workdir_{case_name}/reports/`. They support multiple rendering profiles (e.g., `--profile thesis` for print-safe figures). Open the `.html` files in any web browser to view the interactive Plotly convergence plots and diagnostic metrics!
 
 ---
 
