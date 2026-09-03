@@ -14,7 +14,19 @@ from vvkit.runner.matrix import CommandAdapter
 
 @pytest.fixture(autouse=True)
 def patch_command_adapter(monkeypatch):
-    """CommandAdapter doesn't natively parse history or support caching; we patch it."""
+    """Give CommandAdapter the two things api.py expects of an adapter but it lacks.
+
+    `CommandAdapter` reads a solution file and nothing else: it does not parse a history
+    series, and it implements neither `fingerprint` nor `read_existing`, so caching is
+    only ever exercised by the Athena++ plugin. That is a real gap, not a test artefact
+    -- caching silently does nothing for every study driven by a plain command.
+
+    What that means for what these tests prove: the caching tests below verify that
+    `run_study` ORCHESTRATES caching correctly -- that it consults the fingerprint, calls
+    `read_existing` instead of `run` on a hit, and honours `force` and `only`. They do
+    not verify any real adapter's caching, because only one adapter has any. Read them as
+    tests of api.py, which is what they are for.
+    """
     orig_run = CommandAdapter.run
     def new_run(self, case, workdir):
         res = orig_run(self, case, workdir)
@@ -32,11 +44,8 @@ def patch_command_adapter(monkeypatch):
     monkeypatch.setattr(CommandAdapter, "fingerprint", fingerprint, raising=False)
     
     def read_existing(self, case, workdir):
-        # We can just call run again but set from_cache = True, or actually mock it.
-        # But wait, run() would run the solver. The easiest way to mock read_existing
-        # is to parse the files just like run() does but without running subprocess.
-        # Since it's just a test, we can just call new_run but add a flag.
-        # Actually, let's just do exactly what CommandAdapter.run does but skip subprocess.
+        # What CommandAdapter.run does, minus the subprocess: re-read the output a
+        # previous run left in the workdir. That is exactly what a cache hit is.
         fields = {}
         coords = {}
         measures = None
