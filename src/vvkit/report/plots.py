@@ -16,7 +16,16 @@
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
+import matplotlib
+
+# Agg before pyplot is imported. These figures are written to files and never shown, so
+# there is nothing for an interactive backend to do -- but matplotlib picks one anyway,
+# and on a machine with no display or no Tk it raises on import. It surfaced here as a
+# test that passed alone and failed under coverage, purely because the import order
+# changed; on a CI runner it would simply always fail.
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt  # noqa: E402 -- must follow matplotlib.use
 import numpy as np
 import numpy.typing as npt
 
