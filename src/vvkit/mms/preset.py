@@ -91,3 +91,60 @@ def check_domain_positivity(
     vals = func(*mesh)
     
     return bool(np.all(vals > 0))
+
+
+def check_solution_positivity(
+    solution: str | dict[str, str],
+    symbols_dict: dict[str, float] | None = None,
+    domain_dict: dict[str, list[float]] | None = None,
+    exclude: set[str] | None = None,
+    num_samples: int = 20,
+) -> bool:
+    """Positivity of the fields written in ``mms.solution``, checked by their own names.
+
+    A system of equations names its parts twice: once for the operator, as the conserved
+    quantities it is written in (dens, mom1, mom2, etot), and once for the solution, as
+    the primitives the author actually manufactured (rho, press, vel1, vel2). The two
+    name sets do not have to agree, and on every Athena++ study here they do not.
+
+    ``parse_mms_problem`` keys the problems it returns by the OPERATOR's names and
+    attaches ``manufactured_sol=u_m.get(operator_key, 0)`` to each -- a lookup into a
+    dict keyed by the SOLUTION's names. When the two name sets are disjoint that lookup
+    misses every time and silently yields the constant 0, which is never strictly
+    positive. So the positivity check reported failure on every run of every system
+    study, for a reason with nothing to do with positivity: it was sampling zero.
+
+    This reads the solution directly, which is the only place those fields have names at
+    all, so ``exclude`` can be written in the same names the config uses.
+    """
+    solutions = {"u": solution} if isinstance(solution, str) else solution
+    symbols_dict = symbols_dict or {}
+    domain_dict = domain_dict or {}
+    exclude = exclude or set()
+
+    sym_objs: dict[str, sp.Symbol] = {name: sp.Symbol(name) for name in symbols_dict}
+    for name in domain_dict:
+        sym_objs.setdefault(name, sp.Symbol(name))
+    for var in ("x", "y", "z", "t"):
+        sym_objs.setdefault(var, sp.Symbol(var))
+
+    domain_syms = [sym_objs[v] for v in domain_dict]
+    domain_bounds = {v: tuple(domain_dict[v]) for v in domain_dict}
+
+    # Constants have to be substituted before sampling. A solution may legitimately be
+    # written in terms of a declared symbol -- an angular frequency, an adiabatic index --
+    # and lambdify over the domain variables alone would raise on the free symbol rather
+    # than evaluate it.
+    const_sub = {sym_objs[name]: value for name, value in symbols_dict.items()}
+
+    for name, sol_str in solutions.items():
+        if name in exclude:
+            continue
+        expr = sp.sympify(sol_str, locals=sym_objs)
+        if const_sub:
+            expr = expr.subs(const_sub)
+        if not check_domain_positivity(
+            expr, symbols=domain_syms, domain=domain_bounds, num_samples=num_samples
+        ):
+            return False
+    return True

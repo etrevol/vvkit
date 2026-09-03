@@ -377,7 +377,7 @@ def generate_mms(
         if vanished_terms:
             console.print(f"[bold yellow]Warning: The following operator terms vanish with the chosen manufactured solution: {vanished_terms}[/bold yellow]")
 
-        from vvkit.mms.preset import check_domain_positivity
+        from vvkit.mms.preset import check_solution_positivity
         
         all_syms = prob.variables.copy()
         if prob.time_var and prob.time_var not in all_syms:
@@ -388,19 +388,17 @@ def generate_mms(
             if str(s) in config.mms.domain:
                 domain_bounds[str(s)] = tuple(config.mms.domain[str(s)])
                 
-        excluded = set(config.mms.positivity_exclude)
+        # Checked against mms.solution rather than the operator-keyed problems -- see
+        # check_solution_positivity for why those carry a manufactured_sol of 0 here.
+        is_positive = check_solution_positivity(
+            config.mms.solution,
+            symbols_dict=config.mms.symbols,
+            domain_dict=config.mms.domain,
+            exclude=set(config.mms.positivity_exclude),
+        )
         if isinstance(prob_or_dict, dict):
-            is_positive = all(
-                check_domain_positivity(p.manufactured_sol, symbols=all_syms, domain=domain_bounds)
-                for name, p in prob_or_dict.items() if name not in excluded
-            )
             op_expr = {k: p.source_term for k, p in prob_or_dict.items()}
         else:
-            is_positive = check_domain_positivity(
-                prob.manufactured_sol,
-                symbols=all_syms,
-                domain=domain_bounds,
-            )
             op_expr = prob.source_term
 
         if not is_positive:

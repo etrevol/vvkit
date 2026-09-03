@@ -855,7 +855,7 @@ def run_study(
     mms_diag: MMSDiagnostics | None = None
     try:
         from vvkit.mms.dsl import parse_mms_problem
-        from vvkit.mms.preset import check_domain_positivity
+        from vvkit.mms.preset import check_solution_positivity
         prob_or_dict = parse_mms_problem(
             config.mms.operator, config.mms.solution,
             symbols_dict=config.mms.symbols, domain_dict=config.mms.domain,
@@ -874,14 +874,16 @@ def run_study(
             all_syms.append(prob.time_var)
         domain_bounds = {str(s): tuple(config.mms.domain[str(s)]) for s in all_syms if str(s) in config.mms.domain}
 
-        excluded = set(config.mms.positivity_exclude)
-        if isinstance(prob_or_dict, dict):
-            is_pos = all(
-                check_domain_positivity(p.manufactured_sol, symbols=all_syms, domain=domain_bounds)
-                for name, p in prob_or_dict.items() if name not in excluded
-            )
-        else:
-            is_pos = check_domain_positivity(prob.manufactured_sol, symbols=all_syms, domain=domain_bounds)
+        # Checked against mms.solution, not against the problems parse_mms_problem
+        # returns: those are keyed by the operator's names and carry a manufactured_sol
+        # that is the constant 0 whenever the operator and the solution name their parts
+        # differently, which is every system study here.
+        is_pos = check_solution_positivity(
+            config.mms.solution,
+            symbols_dict=config.mms.symbols,
+            domain_dict=config.mms.domain,
+            exclude=set(config.mms.positivity_exclude),
+        )
 
         mms_diag = MMSDiagnostics(
             operator_str=str(config.mms.operator),
