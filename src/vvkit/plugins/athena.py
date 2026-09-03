@@ -144,6 +144,40 @@ report:
             exists = bin_path.exists()
             
         if not exists:
+            allow_dirty = self.config.plugin_args.get("allow_dirty_build", False)
+            src_path_fwd = str(src_path).replace("\\", "/")
+            if not allow_dirty:
+                git_status = self._shell(f"cd {shlex.quote(src_path_fwd)} && git status --porcelain 2>/dev/null").strip()
+                if git_status:
+                    raise RuntimeError(
+                        f"Refusing to build Athena++ in {src_path} because it has uncommitted git changes.\n"
+                        "Point athena_source at a dedicated tree, or set plugin_args.allow_dirty_build: true to build anyway."
+                    )
+                
+                prob_req = None
+                for i, arg in enumerate(self.configure_args):
+                    if arg.startswith("--prob="):
+                        prob_req = arg.split("=", 1)[1]
+                        break
+                    elif arg == "--prob" and i + 1 < len(self.configure_args):
+                        prob_req = self.configure_args[i+1]
+                        break
+                
+                if prob_req is not None:
+                    build_state = self._shell(f"cat {shlex.quote(src_path_fwd)}/.build_state 2>/dev/null").strip()
+                    if build_state:
+                        prob_recorded = None
+                        for line in build_state.splitlines():
+                            if line.startswith("PROBLEM="):
+                                prob_recorded = line.split("=", 1)[1].strip()
+                                break
+                        if prob_recorded and prob_recorded != prob_req:
+                            raise RuntimeError(
+                                f"Refusing to build Athena++ in {src_path} because its .build_state records "
+                                f"PROBLEM={prob_recorded}, but the current config requests --prob={prob_req}.\n"
+                                "Point athena_source at a dedicated tree, or set plugin_args.allow_dirty_build: true to build anyway."
+                            )
+
             print(f"[vvkit] Compiling Athena++ from {src_path} with args: {args_str}")
             config_cmd = f"python3 configure.py {args_str}"
             make_cmd = f"make clean && make -j4 && cp bin/athena bin/{binary_name}"
@@ -357,6 +391,10 @@ report:
         recorded beside it. A study that reports an order of accuracy without saying
         which executable produced it cannot be reproduced, and reproducibility is the
         whole claim a verification report is making.
+        
+        If a generated MMS header exists in the source tree, its hash is included as
+        mms_header_sha256. This is a best-effort correlation aid, not a guarantee that
+        a prebuilt binary was actually compiled against this specific header file.
         """
         if self._identity is not None:
             return self._identity
@@ -364,9 +402,10 @@ report:
         exe = str(self.executable)
         info: dict[str, str] = {"executable": exe}
 
+        exe_fwd = exe.replace("\\", "/")
         out = self._shell(
-            f"sha256sum {shlex.quote(exe)} 2>/dev/null | cut -d' ' -f1; "
-            f"stat -c '%s:%Y' {shlex.quote(exe)} 2>/dev/null"
+            f"sha256sum {shlex.quote(exe_fwd)} 2>/dev/null | cut -d' ' -f1; "
+            f"stat -c '%s:%Y' {shlex.quote(exe_fwd)} 2>/dev/null"
         )
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
         if len(lines) >= 1 and len(lines[0]) == 64:
@@ -383,19 +422,25 @@ report:
                 src = guess
         if src:
             info["source_tree"] = str(src)
+            src_fwd = str(src).replace("\\", "/")
             rev = self._shell(
-                f"git -C {shlex.quote(str(src))} rev-parse --short HEAD 2>/dev/null"
+                f"git -C {shlex.quote(src_fwd)} rev-parse --short HEAD 2>/dev/null"
             ).strip()
             if rev:
                 dirty = self._shell(
-                    f"git -C {shlex.quote(str(src))} status --porcelain 2>/dev/null | head -1"
+                    f"git -C {shlex.quote(src_fwd)} status --porcelain 2>/dev/null | head -1"
                 ).strip()
                 info["source_rev"] = rev + ("-dirty" if dirty else "")
             state = self._shell(
-                f"cat {shlex.quote(str(src))}/.build_state 2>/dev/null"
+                f"cat {shlex.quote(src_fwd)}/.build_state 2>/dev/null"
             ).strip()
             if state:
                 info["build_state"] = state
+
+            mms_header = f"{src_fwd}/src/pgen/mms_source_generated.hpp"
+            mms_hash = self._shell(f"sha256sum {shlex.quote(mms_header)} 2>/dev/null | cut -d' ' -f1").strip()
+            if mms_hash and len(mms_hash) == 64:
+                info["mms_header_sha256"] = mms_hash
 
         self._identity = info
         return info
