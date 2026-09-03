@@ -83,7 +83,7 @@ uv run python examples/demo/run_pitch.py --auto
 uv run vv campaign run my_campaign.yaml
 ```
 
-The reports will be written to `examples/demo/workdir_{case_name}/reports/`. They support multiple rendering profiles (e.g., `--profile thesis` for print-safe figures). Open the `.html` files in any web browser to view the interactive Plotly convergence plots and diagnostic metrics!
+The reports will be written to `examples/demo/workdir_{case_name}/reports/`. They support multiple rendering profiles (e.g., `--profile thesis` for print-safe figures). Open the `.html` files in any web browser: each is self-contained, with its convergence figure embedded, so it can be sent to someone without the tool installed.
 
 ---
 

@@ -51,7 +51,7 @@ Coverage is uneven, and the shape of it is the useful part:
 | `api.py` | 67% | the study pipeline: exercised end to end against Athena++ and mock solvers |
 | `report/plots.py` | 94% | figure generation |
 
-**The 90% quality bar in `PROJECT_SPEC.md` §6 is not met.** While coverage has improved (70% overall, with `api.py` jumping to 67% and `report/plots.py` to 94% due to new end-to-end tests), `cli/main.py` remains thinly covered and `plugins/athena.py` is largely untested in CI.
+**The 90% quality bar in `PROJECT_SPEC.md` §6 is not met.** While coverage has improved (70% overall, with `api.py` jumping to 67% and `report/plots.py` to 94% due to new end-to-end tests), `cli/main.py` remains thinly covered, and the untested half of `plugins/athena.py` is the part that shells out to a compiler and a solver.
 
 ## Known gaps
 
