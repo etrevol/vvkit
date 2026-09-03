@@ -133,12 +133,9 @@ def _parse_study_json(json_path: Path, label: str, html_link: str | None,
     # while nothing that decides a verdict has moved.
     stale = False
     if config_path is not None:
+        from vvkit.staleness import config_has_changed
         echoed = (summary.get("environment") or {}).get("config_echo")
-        if echoed is not None:
-            try:
-                stale = config_path.read_text(encoding="utf-8") != echoed
-            except OSError:
-                stale = False
+        stale = config_has_changed(config_path, echoed)
 
     return StudyIndexEntry(
         label=label,

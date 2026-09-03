@@ -457,6 +457,7 @@ def report(
     json_path: Annotated[Path, typer.Argument(help="Path to saved study JSON result")],
     output_dir: Annotated[Path, typer.Option(help="Directory to output reports")] = Path("reports"),
     profile: Annotated[str, typer.Option("--profile", help="Report audience: working, thesis, oss, ci")] = "working",
+    config: Annotated[Path | None, typer.Option("--config", help="Compare against this config to check for staleness")] = None,
 ) -> None:
     """Regenerate reports from a saved JSON contract.
 
@@ -471,7 +472,7 @@ def report(
         raise typer.Exit(code=1)
 
     data = json.loads(json_path.read_text(encoding="utf-8"))
-    summary_data = data["summary"]
+    summary_data = data["summary"].copy()
     # We must deserialize the nested norms objects explicitly or let the class do it.
     if "norms" in summary_data:
         summary_data["norms"] = [NormResultSummary(**ns) for ns in summary_data["norms"]]
@@ -523,6 +524,15 @@ def report(
             f"the verdict was settled ahead of the emitters always stores false.[/]"
         )
     summary.passed = recomputed
+
+    if config is not None:
+        from vvkit.staleness import config_has_changed
+        echoed = summary.environment.config_echo if summary.environment else None
+        if config_has_changed(config, echoed):
+            summary.config_stale = True
+            console.print(
+                f"[bold yellow]Warning: {json_path.name} was computed under a configuration ({config}) that has since changed. The numbers are real but may answer a different question.[/]"
+            )
 
     output_dir.mkdir(parents=True, exist_ok=True)
 

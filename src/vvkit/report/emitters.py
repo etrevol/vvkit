@@ -144,6 +144,7 @@ class StudyResultSummary:
     #: on the contract so a caller does not have to re-derive it from the parts, and so
     #: the exit code and the JSON can never disagree.
     passed: bool = False
+    config_stale: bool = False
 
 
 def _serialize_summary(summary: StudyResultSummary) -> dict[str, Any]:
@@ -352,6 +353,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         .badge-pass { background: #14532d; color: #4ade80; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 0.9em; }
         .badge-fail { background: #7f1d1d; color: #f87171; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 0.9em; }
+        .badge-warn { background: #451a03; color: #f59e0b; padding: 4px 12px; border-radius: 4px; font-weight: bold; font-size: 0.9em; }
         .badge-verdict { font-size: 1.1em; padding: 6px 16px; border-radius: 6px; margin-left: 15px; vertical-align: middle; }
         table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 0.9em; }
         td:first-child, th:first-child { text-align: left; }
@@ -382,7 +384,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         {% else %}
         <span class="badge-fail badge-verdict">FAILED</span>
         {% endif %}
+        {% if summary.config_stale %}
+        <span class="badge-warn badge-verdict">STALE</span>
+        {% endif %}
     </h1>
+
+    {% if summary.config_stale %}
+    <div class="alert-warning">
+        The result was computed under a configuration that has since changed. The numbers are real but may answer a different question.
+    </div>
+    {% endif %}
 
     <div class="card">
         <h2>Convergence Metrics</h2>
